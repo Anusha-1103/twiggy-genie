@@ -79,7 +79,7 @@ docker build -t twiggy-genie .
 docker run --rm -p 3000:3000 -v twiggy-data:/app/storage twiggy-genie
 ```
 
-For a managed service such as Render, connect the public repository as a Docker web service. Set the health check path to `/api/health`, mount a persistent disk at `/app/storage` writable by the container's `node` user, and keep `ENABLE_EVAL_TOKENS=true` for judging. Set `PUBLIC_ORIGINS` if browser-based MCP clients present an origin header. The disk on Render requires a paid service. [Render persistent disk documentation](https://render.com/docs/disks)
+The included [Render Blueprint](render.yaml) configures a paid 512 MB service in Singapore, a 1 GB persistent disk, `/api/health` as the health check, and eval test tokens enabled. Open [Deploy to Render](https://render.com/deploy?repo=https%3A%2F%2Fgithub.com%2FAnusha-1103%2Ftwiggy-genie) to review the plan and charges in your Render account. Set `PUBLIC_ORIGINS` if browser-based MCP clients present an origin header. [Render persistent disk documentation](https://render.com/docs/disks)
 
 The host's HTTPS URL serves the demo at `/` and MCP at `/mcp`. Check `/api/health` for 120 restaurants and 3,000 dishes, then run the Inspector command against the host URL.
 
