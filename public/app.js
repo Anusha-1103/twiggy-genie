@@ -1,0 +1,307 @@
+const byId = (id) => document.getElementById(id)
+const form = byId('composer')
+const messages = byId('messages')
+const box = byId('message')
+const dialog = byId('account-dialog')
+const authForm = byId('auth-form')
+let token = sessionStorage.getItem('twiggy-token')
+let guest = sessionStorage.getItem('twiggy-guest') !== 'false'
+let mode = 'signup'
+let busy = false
+let coordinates
+let orderStream
+let orderElement
+let openOrderId
+let action
+
+function element(tag, className, text) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text) node.textContent = text
+  return node
+}
+
+async function request(path, { method = 'GET', body, signal } = {}) {
+  const response = await fetch(path, {
+    method, signal, headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  if (!response.ok) {
+    const details = await response.json().catch(() => ({}))
+    throw new Error(details.message ?? 'Twiggy is temporarily unavailable.')
+  }
+  return response
+}
+
+function useToken(value, isGuest) {
+  token = value
+  guest = isGuest
+  if (token) {
+    sessionStorage.setItem('twiggy-token', token)
+    sessionStorage.setItem('twiggy-guest', String(guest))
+  } else {
+    sessionStorage.removeItem('twiggy-token')
+    sessionStorage.removeItem('twiggy-guest')
+  }
+}
+
+async function refresh() {
+  if (!token) return
+  const profile = await (await request('/api/profile')).json()
+  const city = profile.city
+  byId('city-label').textContent = city
+  byId('account-city').textContent = city
+  byId('account-label').textContent = guest ? 'Demo profile' : 'My account'
+  byId('profile-details').textContent = [
+    `${city}${profile.address ? ` · ${profile.address}` : ''}`,
+    `${profile.diet} · Default budget ₹${profile.budget.toLocaleString('en-IN')}`,
+    profile.allergens.length ? `Allergens to avoid · ${profile.allergens.join(', ')}` : 'No allergens entered',
+  ].join('\n')
+  const cart = await (await request('/api/commerce/view_cart', { method: 'POST', body: {} })).json()
+  renderCart(cart)
+}
+
+function renderCart(cart) {
+  const count = cart.items.reduce((sum, item) => sum + item.quantity, 0)
+  byId('cart-count').textContent = `${count} ${count === 1 ? 'item' : 'items'}`
+  byId('mobile-count').textContent = count
+  byId('cart-eta').textContent = count ? `Estimated delivery · ${cart.eta_minutes} min` : ''
+  byId('total').textContent = `₹${cart.total.toLocaleString('en-IN')}`
+  byId('review').disabled = busy || !count
+  const panel = byId('cart-items')
+  panel.replaceChildren()
+  if (!count) {
+    const empty = element('div', 'cart-empty')
+    const icon = element('span', '', '🛍')
+    icon.setAttribute('aria-hidden', 'true')
+    empty.append(icon, element('strong', '', 'Your cart is empty'), element('p', '', 'Dishes will appear here as Genie adds them.'))
+    panel.append(empty)
+  }
+  for (const item of cart.items) {
+    const line = element('div', 'cart-line')
+    line.append(element('strong', '', `${item.quantity} × ${item.name}`),
+      element('span', '', `₹${item.line_total.toLocaleString('en-IN')}`), element('small', '', item.restaurant_name))
+    panel.append(line)
+  }
+}
+
+async function readEvents(response, handle) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += value
+      let boundary
+      while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+        const event = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        const name = event.match(/^event: (.+)$/m)?.[1]
+        const data = event.match(/^data: (.+)$/m)?.[1]
+        if (name && data) handle(name, JSON.parse(data))
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+function renderOrder(order) {
+  if (orderElement) orderElement.textContent = `Order ${order.order_id.slice(0, 8)} · ${order.status.replaceAll('_', ' ').toLowerCase()}`
+}
+
+function trackOrder(order, parent) {
+  if (openOrderId === order.order_id) return renderOrder(order)
+  orderStream?.abort()
+  openOrderId = order.order_id
+  orderElement = element('div', 'order-card')
+  parent.append(orderElement)
+  renderOrder(order)
+  if (['DELIVERED', 'CANCELLED'].includes(order.status)) return
+  orderStream = new AbortController()
+  const signal = orderStream.signal
+  request(`/api/orders/${encodeURIComponent(order.order_id)}/events`, { signal })
+    .then((response) => readEvents(response, (name, data) => {
+      if (name === 'order' && openOrderId === data.order_id) renderOrder(data)
+    })).catch(() => {})
+}
+
+async function startGuest() {
+  try {
+    const result = await (await request('/api/eval/token', { method: 'POST', body: {
+      diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500,
+    } })).json()
+    useToken(result.token, true)
+    await refresh()
+  } catch {
+    dialog.showModal()
+    throw new Error('Sign up or log in to start a cart.')
+  }
+}
+
+async function send(text) {
+  if (busy || !text.trim()) return
+  busy = true
+  action?.remove()
+  byId('send').disabled = true
+  byId('review').disabled = true
+  byId('new-chat').disabled = true
+  byId('account').disabled = true
+  byId('welcome').hidden = true
+  box.value = ''
+  const user = element('article', 'message user')
+  user.append(element('p', '', text))
+  const genie = element('article', 'message assistant')
+  const trace = element('div', 'trace')
+  const reply = element('p', '', 'Thinking…')
+  genie.append(element('span', 'message-label', '✦ Genie'), trace, reply)
+  messages.append(user, genie)
+  const scroll = () => { byId('chat-scroll').scrollTop = byId('chat-scroll').scrollHeight }
+  let streamed = false
+  scroll()
+  try {
+    if (!token) await startGuest()
+    const response = await request('/api/chat', { method: 'POST', body: { message: text } })
+    await readEvents(response, (name, data) => {
+      if (name === 'delta') {
+        if (!streamed) reply.textContent = ''
+        streamed = true
+        reply.textContent += data.text
+      }
+      if (name === 'tool') {
+        const label = data.name.replaceAll('_', ' ')
+        let chip = trace.lastElementChild
+        if (data.phase === 'running') {
+          chip = element('span', 'tool')
+          trace.append(chip)
+        }
+        if (chip) {
+          chip.dataset.phase = data.phase
+          const symbol = { running: '◌', complete: '✓', failed: '!' }[data.phase]
+          chip.textContent = `${symbol} ${label}${data.summary ? ` · ${data.summary}` : ''}`
+        }
+      }
+      if (name === 'cart') renderCart(data)
+      if (name === 'order') trackOrder(data, genie)
+      if (name === 'error') reply.textContent = data.message
+      if (name === 'done' && ['preview', 'reconfirm'].includes(data.outcome)) {
+        action = element('button', 'primary approve', data.outcome === 'preview' ? 'Yes, confirm' : 'Yes, place order')
+        action.addEventListener('click', () => send('yes'))
+        genie.append(action)
+      }
+      scroll()
+    })
+  } catch (error) {
+    reply.textContent = error.message
+  } finally {
+    byId('send').disabled = false
+    byId('new-chat').disabled = false
+    byId('account').disabled = false
+    busy = false
+    byId('review').disabled = Number(byId('mobile-count').textContent) === 0
+    scroll()
+  }
+}
+
+function clearChat() {
+  messages.replaceChildren()
+  byId('welcome').hidden = false
+  orderStream?.abort()
+  openOrderId = undefined
+  orderElement = undefined
+}
+
+function toggleCart(show) {
+  byId('cart-panel').classList.toggle('open', show)
+  byId('show-cart').setAttribute('aria-expanded', String(show))
+}
+
+function authMode(next) {
+  mode = next
+  byId('signup-fields').hidden = next !== 'signup'
+  for (const field of byId('signup-fields').querySelectorAll('input, select')) field.disabled = next !== 'signup'
+  for (const item of dialog.querySelectorAll('[data-mode]')) item.classList.toggle('selected', item.dataset.mode === next)
+  byId('auth-submit').textContent = next === 'signup' ? 'Create account' : 'Log in'
+  authForm.elements.password.autocomplete = next === 'signup' ? 'new-password' : 'current-password'
+  byId('auth-error').textContent = ''
+}
+
+form.addEventListener('submit', (event) => { event.preventDefault(); void send(box.value) })
+box.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault()
+    void send(box.value)
+  }
+})
+for (const prompt of document.querySelectorAll('[data-prompt]')) prompt.addEventListener('click', () => send(prompt.dataset.prompt))
+byId('review').addEventListener('click', () => { toggleCart(false); void send('preview my cart') })
+byId('show-cart').addEventListener('click', () => toggleCart(true))
+byId('close-cart').addEventListener('click', () => toggleCart(false))
+byId('new-chat').addEventListener('click', async () => {
+  try {
+    if (token) await request('/api/chat', { method: 'DELETE' })
+    clearChat()
+  } catch (error) {
+    messages.append(element('p', 'form-error', error.message))
+  }
+})
+
+byId('account').addEventListener('click', () => {
+  authForm.hidden = Boolean(token && !guest)
+  byId('profile-view').hidden = !token || guest
+  if (!authForm.hidden) authMode('signup')
+  dialog.showModal()
+})
+byId('close-account').addEventListener('click', () => dialog.close())
+for (const tab of dialog.querySelectorAll('[data-mode]')) tab.addEventListener('click', () => authMode(tab.dataset.mode))
+byId('location').addEventListener('click', () => {
+  if (!navigator.geolocation) return
+  navigator.geolocation.getCurrentPosition((location) => {
+    coordinates = [location.coords.latitude, location.coords.longitude]
+    byId('location-note').textContent = 'Location attached to this address.'
+  }, () => {
+    byId('location-note').textContent = 'Location unavailable. ETA will use the selected city center.'
+  })
+})
+authForm.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  byId('auth-error').textContent = ''
+  byId('auth-submit').disabled = true
+  const data = new FormData(authForm)
+  const body = { email: data.get('email'), password: data.get('password') }
+  if (mode === 'signup') body.profile = {
+    city: data.get('city'), address: data.get('address'), diet: data.get('diet'),
+    budget: Number(data.get('budget')), allergens: data.get('allergens').split(',').map((item) => item.trim()).filter(Boolean),
+    coordinates,
+  }
+  try {
+    const result = await (await request(`/api/auth/${mode}`, { method: 'POST', body })).json()
+    useToken(result.token, false)
+    clearChat()
+    authForm.reset()
+    await refresh()
+    dialog.close()
+  } catch (error) {
+    byId('auth-error').textContent = error.message
+  } finally {
+    byId('auth-submit').disabled = false
+  }
+})
+byId('logout').addEventListener('click', async () => {
+  await request('/api/auth/logout', { method: 'POST' }).catch(() => {})
+  useToken(null, true)
+  location.reload()
+})
+
+const cityPicker = byId('city-select')
+const { cities } = await (await request('/api/cities')).json()
+for (const city of cities) {
+  const option = element('option', '', city)
+  option.value = city
+  cityPicker.append(option)
+}
+await refresh().catch(() => useToken(null, true))

@@ -1,0 +1,7 @@
+.git
+.env*
+dataset
+node_modules
+storage
+*.zip
+*.log
