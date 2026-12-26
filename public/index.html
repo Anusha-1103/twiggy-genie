@@ -36,7 +36,7 @@
             <button type="button" data-prompt="I’d like a dessert under ₹150"><span aria-hidden="true">♧</span> Dessert under ₹150</button>
           </div>
         </section>
-        <section id="messages" class="messages" aria-live="polite" aria-label="Conversation"></section>
+        <section id="messages" class="messages" aria-label="Conversation"></section>
       </div>
       <div class="composer-wrap">
         <form id="composer" class="composer">
@@ -44,6 +44,8 @@
           <textarea id="message" rows="1" maxlength="2000" placeholder="Ask Genie for something to eat…"></textarea>
           <button id="send" class="send" aria-label="Send message" type="submit">↑</button>
         </form>
+        <p id="chat-status" class="composer-status" role="status"></p>
+        <p id="reply-announcement" class="sr-only" role="status"></p>
         <span class="composer-note">Genie asks for your approval before placing an order.</span>
       </div>
     </main>
@@ -54,6 +56,7 @@
         <div class="cart-empty"><span aria-hidden="true">🛍</span><strong>Your cart is empty</strong><p>Dishes will appear here as Genie adds them.</p></div>
       </div>
       <div class="cart-footer">
+        <p id="cart-status" class="composer-status" role="status"></p>
         <div class="cart-eta" id="cart-eta"></div>
         <div class="cart-total"><span>Total</span><strong id="total">₹0</strong></div>
         <button id="review" class="primary review" type="button" disabled>Review cart <span aria-hidden="true">→</span></button>

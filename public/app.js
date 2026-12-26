@@ -17,6 +17,16 @@ let orderElement
 let openOrderId
 let action
 let choiceButtons = []
+let cartVersion
+let cartChanging = false
+let cartControls = []
+let transcript = []
+const transcriptKey = 'twiggy-transcript'
+const toolLabels = {
+  view_cart: 'Checking your cart', search_restaurants: 'Finding restaurants', get_menu: 'Reading the menu',
+  add_to_cart: 'Updating your cart', preview_order: 'Preparing your bill', place_order: 'Placing your order',
+  track_order: 'Checking your order status', cancel_order: 'Cancelling your order',
+}
 
 function element(tag, className, text) {
   const node = document.createElement(tag)
@@ -35,7 +45,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
   })
   if (!response.ok) {
     const details = await response.json().catch(() => ({}))
-    throw new Error(details.message ?? 'Twiggy is temporarily unavailable.')
+    throw Object.assign(new Error(details.message ?? 'Twiggy is temporarily unavailable.'), { status: response.status })
   }
   return response
 }
@@ -49,6 +59,7 @@ function useToken(value, isGuest) {
   } else {
     sessionStorage.removeItem('twiggy-token')
     sessionStorage.removeItem('twiggy-guest')
+    sessionStorage.removeItem(transcriptKey)
   }
 }
 
@@ -69,6 +80,10 @@ async function refresh() {
 }
 
 function renderCart(cart) {
+  if (cartVersion !== cart.version) {
+    if (action) action.disabled = true
+    cartVersion = cart.version
+  }
   const count = cart.items.reduce((sum, item) => sum + item.quantity, 0)
   byId('cart-count').textContent = `${count} ${count === 1 ? 'item' : 'items'}`
   byId('mobile-count').textContent = count
@@ -77,6 +92,7 @@ function renderCart(cart) {
   byId('review').disabled = busy || !count
   const panel = byId('cart-items')
   panel.replaceChildren()
+  cartControls = []
   if (!count) {
     const empty = element('div', 'cart-empty')
     const icon = element('span', '', '🛍')
@@ -86,17 +102,75 @@ function renderCart(cart) {
   }
   for (const item of cart.items) {
     const line = element('div', 'cart-line')
-    const remove = element('button', 'cart-remove', 'Remove')
-    remove.type = 'button'
-    remove.setAttribute('aria-label', `Remove ${item.name}`)
-    remove.addEventListener('click', () => {
-      toggleCart(false)
-      void send(`remove item ${item.id}`, `Remove ${item.name}`)
-    })
+    const controls = element('div', 'quantity-controls')
+    for (const [label, description, quantity] of [
+      ['−', `Decrease quantity of ${item.name}`, item.quantity - 1],
+      ['+', `Increase quantity of ${item.name}`, item.quantity + 1],
+      ['Remove', `Remove ${item.name}`, 0],
+    ]) {
+      const button = element('button', 'cart-remove', label)
+      button.type = 'button'
+      button.setAttribute('aria-label', description)
+      button.disabled = busy || cartChanging || quantity > 30
+      button.addEventListener('click', () => void changeQuantity(item.id, quantity))
+      cartControls.push({ button, capped: quantity > 30 })
+      controls.append(button)
+    }
     line.append(element('strong', '', `${item.quantity} × ${item.name}`),
-      element('span', '', `₹${item.line_total.toLocaleString('en-IN')}`), element('small', '', item.restaurant_name), remove)
+      element('span', '', `₹${item.line_total.toLocaleString('en-IN')}`), element('small', '', item.restaurant_name), controls)
     panel.append(line)
   }
+}
+
+function syncControls() {
+  const locked = busy || cartChanging
+  for (const name of ['send', 'new-chat', 'account']) byId(name).disabled = locked
+  byId('review').disabled = locked || Number(byId('mobile-count').textContent) === 0
+  for (const { button, capped } of cartControls) button.disabled = locked || capped
+}
+
+async function changeQuantity(dishId, quantity) {
+  if (busy || cartChanging || !token) return
+  cartChanging = true
+  syncControls()
+  const status = byId('cart-status')
+  let changed = false
+  status.textContent = 'Updating your cart…'
+  try {
+    const cart = await (await request('/api/commerce/add_to_cart', { method: 'POST', body: {
+      dish_id: dishId, mode: 'set', quantity,
+    } })).json()
+    renderCart(cart)
+    changed = true
+    status.textContent = cart.items.length ? 'Cart updated. Review it for a fresh bill.' : 'Cart updated. Ask Genie to find another dish.'
+  } catch (error) {
+    status.textContent = error instanceof TypeError ? 'The connection dropped. Review your cart before trying again.' : error.message
+    await refresh().catch(() => {})
+  } finally {
+    cartChanging = false
+    syncControls()
+    if (changed) {
+      if (!byId('review').disabled) byId('review').focus()
+      else if (byId('cart-panel').classList.contains('open')) byId('close-cart').focus()
+      else box.focus()
+    }
+  }
+}
+
+function restoreTranscript() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(transcriptKey) ?? '[]')
+    if (!Array.isArray(saved)) return
+    transcript = saved.filter((turn) => typeof turn?.user === 'string' && typeof turn?.reply === 'string').slice(-40)
+  } catch { return }
+  for (const turn of transcript) {
+    const user = element('article', 'message user')
+    const genie = element('article', 'message assistant')
+    user.append(element('p', '', turn.user))
+    genie.append(element('span', 'message-label', '✦ Genie'), element('p', '', turn.reply))
+    messages.append(user, genie)
+  }
+  if (transcript.length) byId('welcome').hidden = true
 }
 
 async function readEvents(response, handle) {
@@ -155,15 +229,16 @@ async function startGuest() {
 }
 
 async function send(text, displayText = text) {
-  if (busy || !text.trim()) return
+  if (busy || cartChanging || !text.trim()) return
   busy = true
-  action?.remove()
+  const previousAction = action?.disabled ? undefined : action
+  const previousVersion = cartVersion
+  if (action) action.disabled = true
   for (const button of choiceButtons) button.disabled = true
   choiceButtons = []
-  byId('send').disabled = true
-  byId('review').disabled = true
-  byId('new-chat').disabled = true
-  byId('account').disabled = true
+  syncControls()
+  byId('chat-status').textContent = 'Genie is working. You can draft your next message.'
+  byId('cart-status').textContent = ''
   byId('welcome').hidden = true
   box.value = ''
   const user = element('article', 'message user')
@@ -179,6 +254,7 @@ async function send(text, displayText = text) {
   messages.append(user, genie)
   const scroll = () => { byId('chat-scroll').scrollTop = byId('chat-scroll').scrollHeight }
   let streamed = false
+  let outcome
   scroll()
   try {
     if (!token) await startGuest()
@@ -191,7 +267,7 @@ async function send(text, displayText = text) {
       }
       if (name === 'tool') {
         activity.hidden = false
-        const label = data.name.replaceAll('_', ' ')
+        const label = toolLabels[data.name] ?? 'Working on your request'
         let chip = trace.lastElementChild
         if (data.phase === 'running') {
           chip = element('span', 'tool')
@@ -200,11 +276,11 @@ async function send(text, displayText = text) {
         if (chip) {
           chip.dataset.phase = data.phase
           const symbol = { running: '◌', complete: '✓', failed: '!' }[data.phase]
-          chip.textContent = `${symbol} ${label}${data.summary ? ` · ${data.summary}` : ''}`
+          chip.textContent = `${symbol} ${data.name}${data.summary ? ` · ${data.summary}` : ''}`
         }
         activityLabel.textContent = data.phase === 'running'
-          ? `Tool activity · ${label}…`
-          : `Tool activity · ${trace.childElementCount} ${trace.childElementCount === 1 ? 'call' : 'calls'}`
+          ? `${label}… · Details`
+          : `${label}${data.name === 'search_restaurants' && data.phase === 'complete' && data.summary ? ` · ${data.summary}` : ''} · Details`
       }
       if (name === 'options') {
         const options = element('ul', 'dish-options')
@@ -240,7 +316,8 @@ async function send(text, displayText = text) {
       }
       if (name === 'cart') renderCart(data)
       if (name === 'order') trackOrder(data, genie)
-      if (name === 'error') reply.textContent = data.message
+      if (name === 'error') throw new Error(data.message)
+      if (name === 'done') outcome = data.outcome
       if (name === 'done' && ['preview', 'reconfirm'].includes(data.outcome)) {
         action = element('button', 'primary approve', data.outcome === 'preview' ? 'Yes, confirm' : 'Yes, place order')
         action.addEventListener('click', () => send('yes'))
@@ -248,21 +325,39 @@ async function send(text, displayText = text) {
       }
       scroll()
     })
+    if (!outcome) throw new TypeError('The response was interrupted.')
+    if (previousAction && action === previousAction && previousVersion === cartVersion && ['small_talk', 'information'].includes(outcome)) {
+      previousAction.disabled = false
+    }
+    transcript = [...transcript, { user: displayText, reply: reply.textContent }].slice(-40)
+    try { sessionStorage.setItem(transcriptKey, JSON.stringify(transcript)) } catch { /* The active conversation remains visible. */ }
+    byId('chat-status').textContent = ''
   } catch (error) {
-    reply.textContent = error instanceof TypeError
-      ? 'The connection to Twiggy dropped. If you were placing an order, say “track my order” before trying to place it again.'
+    if (error.status === 401) {
+      useToken(null, true)
+      clearChat()
+      dialog.showModal()
+    }
+    reply.textContent = error.status === 401 ? 'Your session ended. Log in to continue.' : error instanceof TypeError
+      ? 'The connection to Twiggy dropped. If you were placing an order, ask to track it before retrying. Otherwise, resend your message.'
       : error.message
+    if (!box.value) box.value = text
+    byId('chat-status').textContent = reply.textContent
   } finally {
-    byId('send').disabled = false
-    byId('new-chat').disabled = false
-    byId('account').disabled = false
     busy = false
-    byId('review').disabled = Number(byId('mobile-count').textContent) === 0
+    syncControls()
+    if (outcome) byId('reply-announcement').textContent = reply.textContent
     scroll()
   }
 }
 
 function clearChat() {
+  transcript = []
+  sessionStorage.removeItem(transcriptKey)
+  byId('reply-announcement').textContent = ''
+  byId('chat-status').textContent = ''
+  action = undefined
+  choiceButtons = []
   messages.replaceChildren()
   byId('welcome').hidden = false
   orderStream?.abort()
@@ -432,14 +527,24 @@ deleteForm.addEventListener('submit', (event) => {
 })
 
 const cityPicker = byId('city-select')
-const { cities } = await (await request('/api/cities')).json()
+byId('chat-status').textContent = 'Connecting to Twiggy…'
+const { cities } = await request('/api/cities').then((response) => response.json()).catch(() => ({ cities: [] }))
 for (const city of cities) {
   const option = element('option', '', city)
   option.value = city
   cityPicker.append(option)
   byId('edit-city-select').append(option.cloneNode(true))
 }
-await refresh().catch(() => useToken(null, true))
+byId('chat-status').textContent = cities.length ? '' : 'Twiggy is currently unreachable. Check your connection and reload to restore your city list.'
+await refresh().then(() => { if (token) restoreTranscript() }).catch((error) => {
+  if (error.status === 401) {
+    useToken(null, true)
+    byId('chat-status').textContent = 'Your session ended. Open your profile to log in.'
+  } else {
+    restoreTranscript()
+    byId('chat-status').textContent = 'Your cart could not load. Check your connection and reload.'
+  }
+})
 if (token) {
   try {
     const order = await (await request('/api/orders/active')).json()

@@ -90,7 +90,14 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--orange); outlin
 .cart-empty p { font-size: 12px; color: var(--subtle); margin: 0; max-width: 150px; line-height: 1.45; }
 .cart-line { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; border-bottom: 1px solid var(--line); padding: 12px 0; font-size: 13px; }
 .cart-line small { color: var(--subtle); }
-.cart-remove { justify-self: end; padding: 0; border: 0; background: transparent; color: var(--orange); font-size: 11px; text-decoration: underline; }
+.composer-status { margin: 6px 0 0; color: var(--subtle); font-size: 13px; line-height: 1.4; }
+.composer-status:empty { display: none; }
+.quantity-controls { display: flex; flex-wrap: wrap; gap: 6px; grid-column: 1 / -1; }
+.cart-remove { min-width: 36px; min-height: 36px; padding: 4px 8px; border: 1px solid #cabbab; border-radius: 8px; background: transparent; color: #8c2d15; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
 .cart-footer { display: grid; gap: 10px; padding: 16px 20px 20px; border-top: 1px solid var(--line); }
 .cart-total { display: flex; justify-content: space-between; align-items: baseline; }
 .cart-total strong { font-size: 22px; }
