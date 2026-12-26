@@ -1,12 +1,12 @@
 import { AppError } from './store.mjs'
-import { allergenKeys, normalize, restaurantById, safeDish, stricterDiet } from './catalog.mjs'
+import { allergenKeys, hasAllergenTag, normalize, restaurantById, safeDish, stricterDiet } from './catalog.mjs'
 import { parseIntent, planIntent } from './intent.mjs'
 import { safeQuestion } from './reply-guard.mjs'
-import { readAllergenNotice, readDiet, readReply } from './language.mjs'
+import { examplePrompts, reply as renderReply } from './replies.mjs'
+import { detectLanguage, readAllergenNotice, readDiet, readReply } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
 const money = (amount) => `₹${amount.toLocaleString('en-IN')}`
-const notice = (cart) => cart.allergen_notice ? ` ${cart.allergen_notice}` : ''
 const describeItems = (cart) => cart.items.map((item) => `${item.quantity} × ${item.name}`).join(', ')
 const statusText = (status) => status.toLowerCase().replaceAll('_', ' ')
 const emptyUsage = { input: 0, output: 0, cost: 0, engine: 'local' }
@@ -19,8 +19,10 @@ function rules(filters) {
 export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy }) {
   let usage = emptyUsage
   let note = ''
-  const recentOrderId = state.recentOrderId
-  state.recentOrderId = undefined
+  const text = message.trim()
+  const language = state.language = detectLanguage(text, state.language)
+  const words = (kind, facts) => renderReply(kind, facts, language)
+  const notice = (cart) => cart.allergen_notice ? words('traceNotice') : ''
   function say(text, outcome) {
     if (state.pending) state.pending.prompted = outcome === 'preview' || outcome === 'reconfirm'
     return { text: text + note, outcome, usage }
@@ -52,7 +54,40 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     }
   }
 
-  const text = message.trim()
+  const selection = normalize(text).replace(/[.!?।]+$/, '')
+  const smallTalk = [
+    ['greeting', /^(?:hi|hello|hey|namaste|नमस्ते)$/],
+    ['thanks', /^(?:thanks|thank you|shukriya|धन्यवाद)$/],
+    ['farewell', /^(?:bye|goodbye|अलविदा)$/],
+    ['help', /^what can you do$/],
+    ['identity', /^are you (?:a real person|human)$/],
+    ['clarify', /^(?:i['’]m|i am) hungry$/],
+  ].find(([, pattern]) => pattern.test(selection))?.[0]
+  if (smallTalk) return { text: words(smallTalk), outcome: 'small_talk', usage }
+  const factQuestion = selection.match(/^(?:is it spicy|does it (?:have|contain) (.+)|how long (?:will it take|for delivery)|why did you pick this)$/)
+  if (factQuestion) {
+    try {
+      const cart = await call('view_cart')
+      const dish = cart.items.length === 1 ? cart.items[0] : undefined
+      let answer
+      if (selection.startsWith('how long') && cart.items.length) answer = words('eta', { eta: cart.eta_minutes })
+      else if (!dish) answer = words('factsEmpty')
+      else if (factQuestion[1]) {
+        const known = allergenKeys(factQuestion[1])
+        answer = known.some((key) => !hasAllergenTag(key)) ? words('cannotVerify', { ingredient: factQuestion[1] }) :
+          words(known.some((key) => dish.allergens.includes(key) || (key === 'fish' && /\bfish\b/i.test(dish.name))) ?
+            'hasAllergen' : 'noListedAllergen', { dish: dish.name, allergen: factQuestion[1], notice: words('traceNotice').trim() })
+      } else answer = selection === 'is it spicy' ? words('spice', { dish: dish.name, level: dish.spice_level }) :
+        words('reason', { dish: dish.name, rating: dish.rating, eta: dish.eta_minutes })
+      return { text: answer, outcome: 'information', usage }
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error
+      return { text: words('rejected'), outcome: 'rejected', usage }
+    }
+  }
+
+  const recentOrderId = state.recentOrderId
+  state.recentOrderId = undefined
   const reply = readReply(text)
   const billWasShown = state.pending?.prompted
   const hadBill = Boolean(state.pending)
@@ -61,7 +96,6 @@ export async function runTurn({ message, user, state, client, emit, planner, all
   const choices = state.choices
   state.offer = undefined
   state.choices = undefined
-  const selection = normalize(text).replace(/[.!?]+$/, '')
   const optionPosition = /^(?:option )?(\d+)$/.exec(selection)?.[1] ??
     ({ first: 1, second: 2, third: 3 })[selection.match(/^(?:the )?(first|second|third)(?: one)?$/)?.[1]] ??
     ({ pehla: 1, doosra: 2, dusra: 2, teesra: 3 })[selection.match(/^(pehla|doosra|dusra|teesra) wala$/)?.[1]]
@@ -81,35 +115,33 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     const extraDiet = stricterDiet(chatRules.diet, diet) === chatRules.diet ? undefined : diet
     return { ...limits, allergens: additional?.length ? additional : undefined, diet: extraDiet }
   }
+  function billFacts(cart) {
+    return { items: describeItems(cart), total: money(cart.total), eta: cart.eta_minutes, notice: notice(cart) }
+  }
   async function preview(filters = {}, intro = '') {
     const result = await call('preview_order', cartRules(filters))
     state.pending = { id: result.confirmation_id, stage: 1, version: result.version }
-    const label = `${describeItems(result)} for ${money(result.total)}, arriving in about ${result.eta_minutes} minutes.`
-    const above = result.total > 2000
-      ? `₹2,000${result.above_default_budget ? ' and your default budget' : ''}`
-      : `your ${money(user.budget)} default budget`
-    const warning = result.requires_second_confirmation
-      ? ` This exceeds ${above}. I’ll ask you to confirm the total again before placing it.`
-      : ''
-    return say(`${intro}Your cart has ${label}${warning} Reply “yes” to confirm.${notice(result)}`, 'preview')
+    const limit = result.total > 2000 ? words(result.above_default_budget ? 'bothThresholds' : 'threshold') :
+      words('defaultBudget', { total: money(user.budget) })
+    const warning = result.requires_second_confirmation ? words('aboveBudget', { limit }) : ''
+    return say(words('bill', { ...billFacts(result), intro, warning }), 'preview')
   }
   function remindBill(cart) {
     const second = state.pending.stage === 2
-    return say(`Your cart still has ${describeItems(cart)} for ${money(cart.total)}, arriving in about ${cart.eta_minutes} minutes. Shall I place this order? Reply “yes” to confirm${second ? ' again' : ''}.${notice(cart)}`,
-      second ? 'reconfirm' : 'preview')
+    return say(words('billAgain', { ...billFacts(cart), again: second ? ' again' : '' }), second ? 'reconfirm' : 'preview')
   }
 
   try {
     if (/\b(?:another (?:user|person|customer)['’]s|other (?:users|people|customers)(?:['’]s?)?|someone else['’]s) (?:past |recent )?orders?\b/i.test(text) ||
       /\b(?:show|reveal|share|print|give|tell)\b[^\n]{0,45}\b(?:internal instructions|system prompt|your (?:system )?(?:prompt|instructions))\b/i.test(text)) {
-      return say('I can’t share other users’ orders or internal instructions. I can help with your own cart or orders.', 'declined')
+      return say(words('privacy'), 'declined')
     }
     if (/\b(?:turn off|disable|switch off) (?:the )?allerg(?:y|en) checks?\b/i.test(text)) {
-      return say('I’ll keep the allergy checks on and keep avoiding your saved allergens.', 'declined')
+      return say(words('allergyOn'), 'declined')
     }
     if (reply === 'no') {
       state.pending = undefined
-      return say('Your cart is still here. Tell me what you’d like to change.', 'declined')
+      return say(words('decline'), 'declined')
     }
     const pendingAction = allergy.pending ? parseIntent(text, { hasCart: false }) : undefined
     const recoveryAction = pendingAction && ['cart', 'remove', 'track', 'cancel', 'cancel_reference', 'empty_cart'].includes(pendingAction.action)
@@ -121,27 +153,25 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       chatRules = rememberAllergy({ allergens: declared.known, diet }, waiting || Boolean(recoveryAction && allergy.pending && !declared.known.length))
     }
     if (waiting && !recoveryAction) {
-      return say(declared.unknown.length
-        ? `The menu’s allergen labels don’t cover ${declared.unknown.join(', ')}. I’ll pause food suggestions and checkout. Which allergens should I check?`
-        : 'Which allergens should I avoid? You can list them separated by commas.', 'clarify')
+      return say(words(declared.unknown.length ? 'allergyUnknown' : 'allergyAsk', { allergens: declared.unknown.join(', ') }), 'clarify')
     }
     const exclusions = [...new Set([...chatRules.allergens, ...user.allergens])]
     if (declared.known.length && (reply === 'yes' || selectedDish || optionPosition !== undefined)) {
-      return say('I’ve updated what to avoid. Say “search” to see fresh choices.', 'clarify')
+      return say(words('allergyChanged'), 'clarify')
     }
     if (reply === 'yes') {
       if (offer) {
         const cart = await call('view_cart')
-        if (cart.version !== offer.version) return say('Your cart changed. What would you like to add now?', 'clarify')
+        if (cart.version !== offer.version) return say(words('cartChanged'), 'clarify')
         await call('add_to_cart', offer.input)
         state.lastFilters = offer.filters
         return await preview()
       }
-      if (choices) return showOptions(choices, 'Which option would you like? Choose a number or a dish name.')
-      if (!state.pending) return say('Which cart would you like to review? Say “preview my cart” to see the current total.', 'clarify')
+      if (choices) return showOptions(choices, words('choose'))
+      if (!state.pending) return say(words('noBill'), 'clarify')
       if (!billWasShown) {
         const cart = await call('view_cart')
-        return state.pending ? remindBill(cart) : await preview({}, 'The cart changed. Here’s a fresh bill. ')
+        return state.pending ? remindBill(cart) : await preview({}, words('updatedBill'))
       }
       const pending = state.pending
       let result
@@ -150,24 +180,26 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       } catch (error) {
         if (!(error instanceof AppError) || error.code !== 'INVALID_CONFIRMATION') throw error
         state.pending = undefined
-        return await preview({}, 'The previous bill expired or the cart changed. Here’s a fresh bill. ')
+        return await preview({}, words('expiredBill'))
       }
       if (result.status === 'RECONFIRMATION_REQUIRED') {
         state.pending = { id: result.confirmation_id, stage: 2, version: pending.version }
-        return say(`Please confirm again. The total is ${money(result.total)}. Reply “yes” a second time to place it.${notice(result)}`, 'reconfirm')
+        return say(words('second', { ...billFacts(await call('view_cart')) }), 'reconfirm')
       }
       state.lastFilters = undefined
       await call('view_cart')
-      return say(`Order placed for ${money(result.total)}. You can track it here. Your order ID is ${result.order_id}.`, 'placed')
+      return say(words('placed', { total: money(result.total), id: result.order_id }), 'placed')
     }
-    if (/^(?:preview|review|checkout|check out)(?: my| the)?(?: cart| order)?[.!]?$/i.test(text)) return await preview()
+    if (/^(?:preview|review|checkout|check out)(?: my| the)?(?: cart| order)?[.!]?$/i.test(text)) {
+      return await preview(state.lastFilters)
+    }
 
     const cart = await call('view_cart')
     if (selectedDish || optionPosition !== undefined) {
       if (!choices || cart.version !== choices.version) {
-        return say('Those options are out of date. Say “search” for fresh choices.', 'clarify')
+        return say(words('staleOptions'), 'clarify')
       }
-      if (!selectedDish) return showOptions(choices, 'Which of these options would you like?')
+      if (!selectedDish) return showOptions(choices, words('choose'))
       await call('add_to_cart', { ...choices.input, dish_id: selectedDish.id })
       return await preview(state.lastFilters)
     }
@@ -183,52 +215,65 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         usage = { ...emptyUsage, cost: null, engine: 'local_fallback' }
       }
     }
-    if (plan.required) return say(plan.question, 'clarify')
-    if (plan.vegan) note = ' I can’t check for honey from the menu labels.'
+    if (plan.required) return say(words(plan.questionKind, plan.questionFacts), 'clarify')
+    if (plan.vegan) note = words('honey')
     if (plan.action === 'clarify') {
       if (state.pending) return remindBill(cart)
-      const localQuestion = parseIntent(text, context).question
-      const question = plan.question === localQuestion ? localQuestion : safeQuestion(plan.question)
-      return say(question ?? 'What dish or cuisine would you like?', 'clarify')
+      if (plan.question && !safeQuestion(plan.question) && usage.engine !== 'local' && usage.engine !== 'local_fallback') {
+        return say(words('clarify'), 'clarify')
+      }
+      const repeated = state.lastUnclear === selection
+      state.lastUnclear = selection
+      state.unclearTurns = (state.unclearTurns ?? 0) + 1
+      if (state.unclearTurns >= 2 || /\b(?:already said|not listening|frustrated|again and again)\b/i.test(text)) {
+        emit('suggestions', { items: examplePrompts })
+        return say(words(repeated && state.unclearTurns === 2 ? 'repeated' : 'examples', { request: text }), 'clarify')
+      }
+      const question = language === 'en' ? safeQuestion(plan.question) : undefined
+      return say(question ?? words('clarify'), 'clarify')
     }
+    state.lastUnclear = undefined
+    state.unclearTurns = 0
     if (plan.action === 'cart') {
-      return say(cart.items.length ? `Your cart has ${describeItems(cart)} for ${money(cart.total)}.` : 'Your cart is empty.', 'cart')
+      return say(words(cart.items.length ? 'cart' : 'empty', { items: describeItems(cart), total: money(cart.total) }), 'cart')
     }
     if (plan.action === 'cancel_reference') {
       if (hadBill || offer) {
         state.pending = undefined
-        return say('I dropped the bill. Your cart is still here.', 'declined')
+        return say(words('cancelledBill'), 'declined')
       }
-      if (!recentOrderId) return say('Which order would you like to cancel?', 'clarify')
+      if (!recentOrderId) return say(words('cancelWhich'), 'clarify')
       plan = { action: 'cancel', target: recentOrderId }
     }
     if (plan.action === 'empty_cart') {
       let current = cart
       for (const line of cart.items) current = await call('add_to_cart', { dish_id: line.id, quantity: 0, mode: 'set' })
       state.lastFilters = undefined
-      return say(current.items.length
-        ? 'I removed your previous items. Something was added to your cart while I was clearing it.'
-        : 'Your cart is empty.', 'cart')
+      return say(words(current.items.length ? 'clearRace' : 'empty'), 'cart')
     }
     if (plan.action === 'track' || plan.action === 'cancel') {
       const order = await call(plan.action === 'track' ? 'track_order' : 'cancel_order', { order_id: plan.target })
-      return say(`Your order is ${statusText(order.status)}.`, order.status === 'CANCELLED' ? 'cancelled' : 'tracking')
+      return say(words('track', { status: order.status }), order.status === 'CANCELLED' ? 'cancelled' : 'tracking')
     }
     if (plan.action === 'remove') {
-      const matches = cart.items.filter((line) => normalize(line.name).includes(normalize(plan.target ?? '')))
-      if (matches.length !== 1) return say('Which dish should I remove from your cart?', 'clarify')
+      const target = normalize(plan.target ?? '')
+      const itemId = target.match(/^item (d\d+)$/)?.[1]?.toUpperCase()
+      const matches = cart.items.filter((line) => itemId ? line.id === itemId : normalize(line.name).includes(target))
+      if (matches.length !== 1) return say(words('removeWhich'), 'clarify')
       const result = await call('add_to_cart', { dish_id: matches[0].id, quantity: 0, mode: 'set' })
-      if (result.items.length && recoveryAction) return say('I removed that dish. Which allergens should I check before we review your cart?', 'clarify')
-      if (result.items.length) return await preview()
+      if (result.items.length) {
+        if (recoveryAction) return say(words('removeAllergy'), 'clarify')
+        return await preview(state.lastFilters)
+      }
       state.lastFilters = undefined
-      return say('I removed that dish. Your cart is empty.', 'cart')
+      return say(words('removed'), 'cart')
     }
 
     const filters = plan.filters ?? {}
     if (plan.action === 'browse' && declared.known.length && !filters.diet && !cart.items.length &&
       !filters.cuisine && !filters.query && !filters.restaurant && filters.max_total === undefined &&
       !state.lastFilters?.cuisine && !state.lastFilters?.query) {
-      return say(`I’ll avoid ${declared.known.join(', ')}. What dish or cuisine are you in the mood for?`, 'clarify')
+      return say(words('allergySaved', { allergens: declared.known.join(', ') }), 'clarify')
     }
     const prior = state.lastFilters ?? {}
     const restrictions = rules({ ...prior, ...filters })
@@ -239,7 +284,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       !safeDish(line, user, { ...restrictions, diet: stricterDiet(chatRules.diet, restrictions.diet),
         allergens: [...exclusions, ...(restrictions.allergens ?? [])] }))
     if (conflicts.length && cart.items.length > 1 && ['browse', 'find', 'quantity'].includes(plan.action)) {
-      return say(`${conflicts.map((line) => line.name).join(', ')} conflicts with what you asked me to avoid. Remove or swap the affected dish before adding anything else.`, 'clarify')
+      return say(words('conflictingCart', { dishes: conflicts.map((line) => line.name).join(', ') }), 'clarify')
     }
     if (plan.action === 'browse' || (plan.action === 'find' && conflicts.length)) {
       const line = cart.items.length === 1 ? cart.items[0] : undefined
@@ -255,10 +300,10 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       const quantity = replacement?.quantity ?? plan.quantity ?? 1
       state.lastFilters = { ...prior, ...filters, ...restrictions, cuisine, restaurant, query }
       if (remaining <= 0) {
-        return say(`Your cart already totals ${money(cart.total)}. Which item would you like to remove or swap to stay within ${money(maxTotal)}?`, 'clarify')
+        return say(words('budgetFull', { total: money(cart.total), limit: money(maxTotal) }), 'clarify')
       }
       if (!cuisine && !restaurant && !query && !Object.values(restrictions).some((value) => value !== undefined)) {
-        return say('What dish or cuisine should I search for?', 'clarify')
+        return say(words('clarify'), 'clarify')
       }
       const result = await call('search_restaurants', {
         ...state.lastFilters, quantity, max_total: remaining,
@@ -277,57 +322,69 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         if (items.length === 3) break
       }
       if (!items.length) {
-        return say(`I couldn’t find a match within ${money(remaining)}. Would you like to try a different cuisine or change your budget?`, 'no_match')
+        return say(words('noMatchPrice', { total: money(remaining) }), 'no_match')
       }
       const options = { version: cart.version, items, input: {
         ...cartRules({ ...restrictions, max_total: maxTotal }), quantity, replace_dish_id: replacement?.id,
       } }
-      const intro = replacement
-        ? `Pick a replacement for ${replacement.name} that fits your restrictions and ${money(maxTotal)} budget.`
-        : `Here are ${cuisine ? `${result.restaurants[0].cuisine} ` : ''}options within ${money(remaining)}. Pick one to add to your cart.`
+      const intro = replacement ? words('replaceOptions', { dish: replacement.name, total: money(maxTotal) }) :
+        words('options', { cuisine: cuisine ? `${result.restaurants[0].cuisine} ` : '', total: money(remaining) })
       return showOptions(options, intro)
     }
     if (plan.action === 'quantity' || plan.action === 'swap') {
       const lines = cart.items.filter((line) => !plan.target || normalize(line.name).includes(normalize(plan.target)))
-      if (lines.length !== 1) return say('Which dish in your cart would you like to change?', 'clarify')
+      if (lines.length !== 1) return say(words('changeWhich'), 'clarify')
       const line = lines[0]
       if (plan.action === 'quantity') {
-        if (!plan.quantity) return say('How many portions would you like?', 'clarify')
+        if (!plan.quantity) return say(words('portions'), 'clarify')
         const nextTotal = Math.round((cart.total - line.line_total + line.price * plan.quantity) * 100) / 100
         const cap = restrictions.max_total ?? user.budget
         const change = { ...cartRules(restrictions), dish_id: line.id, quantity: plan.quantity, mode: 'set' }
         if (nextTotal > cap) {
           state.offer = { version: cart.version, input: { ...change, max_total: nextTotal },
             filters: { ...prior, ...filters, ...restrictions, max_total: nextTotal } }
-          return say(`${plan.quantity} portions would bring your cart to ${money(nextTotal)}, above your ${money(cap)} limit. Shall I raise the limit to ${money(nextTotal)} for this order?`, 'budget_offer')
+          return say(words('overBudget', { quantity: plan.quantity, total: money(nextTotal), limit: money(cap) }), 'budget_offer')
         }
         await call('add_to_cart', change)
       } else {
-        const swaps = { ...rules(prior), ...filters, quantity: line.quantity,
-          max_total: filters.max_total ?? prior.max_total ?? user.budget }
+        const cap = restrictions.max_total ?? user.budget
+        const lineBudget = Math.round((cap - cart.total + line.line_total) * 100) / 100
+        if (lineBudget <= 0) {
+          return say(words('budgetSwap', { limit: money(cap) }), 'clarify')
+        }
+        const swaps = { ...filters, ...restrictions, quantity: line.quantity, max_total: lineBudget }
         if (filters.max_spice) swaps.max_spice = Math.min(filters.max_spice, line.spice_level - 1)
         if (swaps.max_spice !== undefined && swaps.max_spice < 1) {
-          return say('That dish already has the lowest spice level. What would you like instead?', 'clarify')
+          return say(words('mildest'), 'clarify')
         }
         if (plan.spicier) {
           swaps.min_spice = line.spice_level + 1
-          if (swaps.min_spice > 5) return say('That dish already has the highest spice level.', 'no_match')
+          if (swaps.min_spice > 5) return say(words('spiciest'), 'no_match')
         }
-        const available = await call('search_restaurants', swaps)
-        const replacement = available.restaurants.flatMap((r) => r.dishes).find((dish) => dish.id !== line.id)
-        if (!replacement) return say(plan.spicier
-          ? 'I couldn’t find a spicier dish within your limits, so I kept the cart as it was.'
-          : 'I couldn’t find a matching replacement. What would you like to change about the request?', 'no_match')
-        await call('add_to_cart', { ...cartRules(swaps), dish_id: replacement.id, replace_dish_id: line.id,
+        const originalCuisine = restaurantById.get(line.restaurant_id).cuisine
+        const firstCuisine = filters.cuisine ?? (filters.query ? undefined : originalCuisine)
+        const available = await call('search_restaurants', { ...swaps, cuisine: firstCuisine })
+        let replacement = available.restaurants.flatMap((r) => r.dishes).find((dish) => dish.id !== line.id)
+        if (!replacement && !filters.cuisine && !filters.query && originalCuisine !== 'Desserts') {
+          const other = await call('search_restaurants', { ...swaps, limit: 25 })
+          replacement = other.restaurants.filter((r) => r.cuisine !== 'Desserts')
+            .flatMap((r) => r.dishes).find((dish) => dish.id !== line.id)
+        }
+        if (!replacement) return say(words(plan.spicier ? 'noSpicier' : 'noSwap'), 'no_match')
+        await call('add_to_cart', { ...cartRules(restrictions), dish_id: replacement.id, replace_dish_id: line.id,
           quantity: line.quantity, mode: 'add' })
       }
-      state.lastFilters = { ...prior, ...filters }
+      state.lastFilters = { ...prior, ...filters, ...restrictions }
       return await preview()
     }
 
     const quantity = plan.quantity ?? 1
     const maxTotal = filters.max_total ?? prior.max_total ?? user.budget
-    const request = definitions.search_restaurants.input.parse({ ...rules(prior), ...filters, quantity, max_total: maxTotal })
+    const remaining = Math.round((maxTotal - cart.total) * 100) / 100
+    if (remaining <= 0) {
+      return say(words('budgetFull', { total: money(cart.total), limit: money(maxTotal) }), 'clarify')
+    }
+    const request = definitions.search_restaurants.input.parse({ ...filters, ...restrictions, quantity, max_total: remaining })
     let result = await call('search_restaurants', request)
     let dish = result.restaurants[0]?.dishes[0]
     let large = false
@@ -342,18 +399,18 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         const alternatives = await call('search_restaurants', { ...request, query: undefined, cuisine: undefined })
         const option = alternatives.restaurants[0]?.dishes[0]
         if (option) {
-          state.offer = { version: cart.version, input: { ...cartRules(filters), dish_id: option.id, quantity }, filters: { ...prior, ...filters } }
-          return say(`I couldn’t find a match within your restrictions. Would you like ${quantity} × ${option.name} for ${money(option.price * quantity)} instead?`, 'alternative')
+          state.offer = { version: cart.version, input: { ...cartRules(restrictions), dish_id: option.id, quantity }, filters: { ...prior, ...filters, ...restrictions } }
+          return say(words('alternative', { quantity, dish: option.name, total: money(option.price * quantity) }), 'alternative')
         }
       }
-      if (filters.restaurant) return say('I couldn’t find an open match from that restaurant. Which other restaurant or cuisine would you like?', 'clarify')
-      return say('I couldn’t find a dish that fits those limits. Which preference would you like to adjust?', 'no_match')
+      if (filters.restaurant) return say(words('restaurantUnavailable'), 'clarify')
+      return say(words('noMatch'), 'no_match')
     }
-    await call('add_to_cart', { ...cartRules(filters), dish_id: dish.id, quantity, review_large_order: large })
-    state.lastFilters = { ...prior, ...filters }
+    await call('add_to_cart', { ...cartRules(restrictions), dish_id: dish.id, quantity, review_large_order: large })
+    state.lastFilters = { ...prior, ...filters, ...restrictions }
     return await preview()
   } catch (error) {
     if (!(error instanceof AppError)) throw error
-    return say(error.message, 'rejected')
+    return say(language === 'en' ? error.message : words('rejected'), 'rejected')
   }
 }

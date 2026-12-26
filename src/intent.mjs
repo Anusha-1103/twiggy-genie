@@ -33,18 +33,18 @@ export function parseIntent(message, context) {
 
   const unlabelled = unlabelledIngredient(text)
   if (unlabelled) {
-    return { action: 'clarify', required: true, question: `The menu doesn’t say whether dishes contain ${unlabelled}, so I can’t verify that request.` }
+    return { action: 'clarify', required: true, questionKind: 'cannotVerify', questionFacts: { ingredient: unlabelled } }
   }
   if (/\b(?:order|get me|add|give me|i want)\b/.test(text)) {
     const mentioned = text.split(/\s+(?:and|plus)\s+/)
       .filter((part) => !/^(?:no|without|avoid)\b/.test(part)).map(dishesIn).filter(Boolean)
     if (mentioned.length > 1) {
-      return { action: 'clarify', required: true, question: `I heard ${mentioned.join(' and ')}. Which dish should I add first?` }
+      return { action: 'clarify', required: true, questionKind: 'multiDish', questionFacts: { dishes: mentioned.join(' and ') } }
     }
   }
-  let quantity = quantityOf(text.match(/\b(?:make it|for|quantity(?: to)?|x) (\d+|one|two|three|four|five|six|ek|do|teen)\b/)?.[1]) ??
+  const quantity = quantityOf(text.match(/\b(?:make it|make that|for|quantity(?: to)?|x) (\d+|one|two|three|four|five|six|ek|do|teen)\b/)?.[1]) ??
     quantityOf(text.match(/\b(?:order|get me|add|give me|i want)\s+(\d+|one|two|three|four|five|six)\s+[a-z]/)?.[1]) ?? 1
-  quantity = Math.max(1, Math.min(30, quantity))
+  if (quantity < 1 || quantity > 30) return { action: 'clarify', question: 'How many portions would you like? The supported range is 1 to 30 per dish.' }
   const maxTotal = readBudget(message)
   const eta = readMaxMinutes(message)
   if (maxTotal !== undefined) filters.max_total = maxTotal
@@ -66,8 +66,13 @@ export function parseIntent(message, context) {
   if (/\b(track|where is my|order status)\b/.test(text)) {
     return { action: 'track', target: message.match(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/i)?.[0] }
   }
-  if (/\bcancel\b.*\border\b|^cancel my order/.test(text)) {
-    return { action: 'cancel', target: message.match(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/i)?.[0] }
+  const orderId = message.match(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/i)?.[0]
+  const cancelText = orderId ? normalize(message.replace(orderId, 'order-id')) : text
+  if (/^(?:please\s+|i (?:want|need) to\s+|(?:can|could|would) you\s+(?:please\s+)?)?cancel\s+(?:(?:my|the|last|latest|current)\s+){0,2}order(?:\s+order id)?(?:\s+please)?[.!?]*$/.test(cancelText)) {
+    return { action: 'cancel', target: orderId }
+  }
+  if (/\bcancel\b.*\border\b/.test(text)) {
+    return { action: 'clarify', question: 'To cancel your latest order, say “cancel my order”. You can include its order ID to cancel a specific one.' }
   }
   if (/\b(?:show|view|open|what is in|what.s in|check)\b.*\bcart\b/.test(text)) return { action: 'cart' }
   if (/^remove\b/.test(text)) return { action: 'remove', target: text.replace(/^remove (?:the )?/, '').replace(/ from (?:my |the )?cart$/, '') }
@@ -81,7 +86,10 @@ export function parseIntent(message, context) {
     if (replacement && dishesIn(replacement)) filters.query = dishesIn(replacement)
     return { action: 'swap', filters, spicier, vegan, target: /^(?:it|that|this)$/.test(target ?? '') ? undefined : target }
   }
-  if (/\bmake it\b|\bchange (?:the )?quantity\b/.test(text)) {
+  if (/\bmake (?:it|that)\b|\bchange (?:the )?quantity\b/.test(text)) {
+    if (!/\b(?:make (?:it|that)|quantity(?: to)?) (?:[1-9]\d*|one|two|three|four|five|six|ek|do|teen)\b/.test(text)) {
+      return { action: 'clarify', question: 'How many portions would you like? To take a dish out, use “remove” and the dish name.' }
+    }
     return { action: 'quantity', filters, quantity, target: dishesIn(text) }
   }
   const query = dishesIn(text)

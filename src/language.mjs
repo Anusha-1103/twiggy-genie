@@ -104,3 +104,10 @@ export function readReply(text) {
   if (negativeReplies.has(reply)) return 'no'
   return 'other'
 }
+
+export function detectLanguage(text, previous = 'en') {
+  if (/\p{Script=Devanagari}/u.test(text)) return 'hi'
+  if (/\b(?:kuch|kaunsa|kaunsi|chahiye|kar\s+do|nahi|teekha|tikha|ke\s+andar|se\s+kam|doodh|mujhe|wala|namaste)\b/i.test(text)) return 'hinglish'
+  if (/\b(?:please|i want|show me|order something|what can you|are you)\b/i.test(text)) return 'en'
+  return previous
+}

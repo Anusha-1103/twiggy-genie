@@ -84,8 +84,15 @@ function renderCart(cart) {
   }
   for (const item of cart.items) {
     const line = element('div', 'cart-line')
+    const remove = element('button', 'cart-remove', 'Remove')
+    remove.type = 'button'
+    remove.setAttribute('aria-label', `Remove ${item.name}`)
+    remove.addEventListener('click', () => {
+      toggleCart(false)
+      void send(`remove item ${item.id}`, `Remove ${item.name}`)
+    })
     line.append(element('strong', '', `${item.quantity} × ${item.name}`),
-      element('span', '', `₹${item.line_total.toLocaleString('en-IN')}`), element('small', '', item.restaurant_name))
+      element('span', '', `₹${item.line_total.toLocaleString('en-IN')}`), element('small', '', item.restaurant_name), remove)
     panel.append(line)
   }
 }
@@ -160,9 +167,13 @@ async function send(text, displayText = text) {
   const user = element('article', 'message user')
   user.append(element('p', '', displayText))
   const genie = element('article', 'message assistant')
+  const activity = element('details', 'tool-activity')
+  activity.hidden = true
+  const activityLabel = element('summary', '', 'Tool activity')
   const trace = element('div', 'trace')
   const reply = element('p', '', 'Thinking…')
-  genie.append(element('span', 'message-label', '✦ Genie'), trace, reply)
+  activity.append(activityLabel, trace)
+  genie.append(element('span', 'message-label', '✦ Genie'), reply, activity)
   messages.append(user, genie)
   const scroll = () => { byId('chat-scroll').scrollTop = byId('chat-scroll').scrollHeight }
   let streamed = false
@@ -177,6 +188,7 @@ async function send(text, displayText = text) {
         reply.textContent += data.text
       }
       if (name === 'tool') {
+        activity.hidden = false
         const label = data.name.replaceAll('_', ' ')
         let chip = trace.lastElementChild
         if (data.phase === 'running') {
@@ -188,6 +200,9 @@ async function send(text, displayText = text) {
           const symbol = { running: '◌', complete: '✓', failed: '!' }[data.phase]
           chip.textContent = `${symbol} ${label}${data.summary ? ` · ${data.summary}` : ''}`
         }
+        activityLabel.textContent = data.phase === 'running'
+          ? `Tool activity · ${label}…`
+          : `Tool activity · ${trace.childElementCount} ${trace.childElementCount === 1 ? 'call' : 'calls'}`
       }
       if (name === 'options') {
         const options = element('ul', 'dish-options')
@@ -207,7 +222,19 @@ async function send(text, displayText = text) {
           option.append(label, price, button)
           options.append(option)
         }
-        genie.append(options)
+        genie.insertBefore(options, activity)
+      }
+      if (name === 'suggestions') {
+        const examples = element('div', 'account-actions')
+        examples.setAttribute('aria-label', 'Example messages')
+        for (const prompt of data.items) {
+          const button = element('button', 'secondary', prompt)
+          button.type = 'button'
+          button.addEventListener('click', () => send(prompt))
+          choiceButtons.push(button)
+          examples.append(button)
+        }
+        genie.append(examples)
       }
       if (name === 'cart') renderCart(data)
       if (name === 'order') trackOrder(data, genie)
@@ -220,7 +247,9 @@ async function send(text, displayText = text) {
       scroll()
     })
   } catch (error) {
-    reply.textContent = error.message
+    reply.textContent = error instanceof TypeError
+      ? 'The connection to Twiggy dropped. If you were placing an order, say “track my order” before trying to place it again.'
+      : error.message
   } finally {
     byId('send').disabled = false
     byId('new-chat').disabled = false
