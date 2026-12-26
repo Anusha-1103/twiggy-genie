@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 310" role="img" aria-labelledby="title description">
+  <title id="title">How a Genie order comes together</title>
+  <desc id="description">An illustrated example of a ₹92 Dabeli order. A diner sets a budget, receives a cart preview, and explicitly approves before a simulated order is placed.</desc>
+  <rect width="760" height="310" rx="24" fill="#f2ece1"/>
+  <g font-family="system-ui, sans-serif" fill="#2a221c">
+    <text x="32" y="47" font-size="24" font-weight="700">From a craving to a confirmed order</text>
+    <text x="32" y="72" font-size="14" fill="#5d5042">Example from the local Genie walkthrough</text>
+    <g fill="#fffdf8" stroke="#d8c8b7">
+      <rect x="32" y="100" width="216" height="176" rx="18"/>
+      <rect x="272" y="100" width="216" height="176" rx="18"/>
+      <rect x="512" y="100" width="216" height="176" rx="18"/>
+    </g>
+    <g font-size="14" font-weight="700" fill="#8c2d15">
+      <text x="50" y="133">Describe your meal</text>
+      <text x="290" y="133">Review the bill</text>
+      <text x="530" y="133">Approve and track</text>
+    </g>
+    <rect x="50" y="153" width="178" height="70" rx="10" fill="#f0e1d3"/>
+    <text x="62" y="178" font-size="14">Order one vegetarian</text>
+    <text x="62" y="201" font-size="14">dish under ₹180.</text>
+    <text x="290" y="174" font-size="15" font-weight="700">1 × Dabeli (Large)</text>
+    <text x="290" y="200" font-size="14">₹92 · about 23 minutes</text>
+    <text x="290" y="240" font-size="13" fill="#5d5042">Cart edits refresh the bill.</text>
+    <rect x="530" y="151" width="120" height="36" rx="8" fill="#a6381b"/>
+    <text x="554" y="174" font-size="14" font-weight="700" fill="#ffffff">Yes, confirm</text>
+    <rect x="530" y="206" width="178" height="38" rx="8" fill="#e8efe5"/>
+    <circle cx="546" cy="225" r="4" fill="#376044"/>
+    <text x="557" y="230" font-size="14" fill="#274b33">Order placed</text>
+    <path d="M250 188h18m-6-5 6 5-6 5m228-5h18m-6-5 6 5-6 5" fill="none" stroke="#8c2d15" stroke-width="2"/>
+  </g>
+</svg>
