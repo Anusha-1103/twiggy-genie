@@ -204,7 +204,7 @@ export async function startServer(options = {}) {
       const state = states.get(userId) ?? {}
       state.updated = now()
       states.set(userId, state)
-      const turn = await runTurn({ message, user: commerce.profile(userId), state, client, emit, planner,
+      const turn = await runTurn({ message, user: commerce.profile(userId), state, client, emit, planner, now,
         allergy: commerce.cartAllergy(userId), orderForConfirmation: (id) => commerce.orderForConfirmation(userId, id), recentOrders: () => commerce.recentOrders(userId),
         rememberAllergy: (rules, pending) => commerce.rememberCartAllergy(userId, rules, pending) })
       for (const segment of turn.text.match(/\S+\s*/g) ?? []) emit('delta', { text: segment })

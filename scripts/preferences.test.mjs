@@ -5,8 +5,8 @@ import { startServer } from '../src/server.mjs'
 
 const profile = { city: 'Bengaluru', diet: 'veg', budget: 600, allergens: [] }
 
-async function session(t) {
-  const app = await startServer({ port: 0, dbPath: ':memory:', allowEval: true, planner: {} })
+async function session(t, now) {
+  const app = await startServer({ port: 0, dbPath: ':memory:', allowEval: true, planner: {}, now })
   const clients = []
   t.after(async () => { await Promise.all(clients.map((item) => item.close())); await app.close() })
   const post = (path, body, token, method = 'POST') => fetch(app.url + path, { method, body: JSON.stringify(body),
@@ -60,4 +60,22 @@ test('a new profile allergy blocks the previous usual', async (t) => {
   assert.equal((await own.change({ allergens: ['dairy'] })).status, 200)
   assert.match((await own.say('my usual')).text, /allerg/i)
   assert.deepEqual((await own.mcp.call('view_cart')).items, [])
+})
+
+test('vague requests offer meal-time prompts in India and leave the cart empty', async (t) => {
+  let clock = Date.parse('2026-12-27T03:00:00Z')
+  const user = await session(t, () => clock)
+  for (const [hour, meal] of [['03', 'breakfast'], ['07', 'lunch'], ['11', 'snack'], ['15', 'dinner']]) {
+    clock = Date.parse(`2026-12-27T${hour}:00:00Z`)
+    const own = await user()
+    const { text, frames } = await own.say('something nice')
+    assert.equal(text.match(/\?/g)?.length, 1)
+    assert.match(frames, /"outcome":"clarify"/)
+    const [, payload] = frames.match(/^event: suggestions\ndata: (.+)$/m) ?? []
+    assert.ok(payload, 'the turn should include clickable examples')
+    const { items } = JSON.parse(payload)
+    assert.ok(items.length > 0 && items.length <= 3)
+    assert.ok(items.some((item) => item.includes(meal)))
+    assert.deepEqual((await own.mcp.call('view_cart')).items, [])
+  }
 })

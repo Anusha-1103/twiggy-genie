@@ -87,3 +87,13 @@ export function reply(kind, facts = {}, language = 'en') {
 }
 
 export const examplePrompts = ['Show me dosa options', 'Order something spicy under ₹300', 'Show me vegetarian dinner options']
+
+const indiaHour = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', hourCycle: 'h23' })
+
+export function mealTimePrompts(now) {
+  const hour = Number(indiaHour.format(now))
+  if (hour >= 5 && hour < 11) return ['Show me breakfast options', 'Show me idli options', 'Find me dosa under ₹250']
+  if (hour >= 11 && hour < 15) return ['Find me a light Jain lunch', 'Show me thali options', 'Show me vegetarian lunch under ₹300']
+  if (hour >= 15 && hour < 19) return ['Find me a snack under ₹150', 'Show me samosa options', 'Show me something mildly spicy']
+  return ['Show me vegetarian dinner options', 'Show me dal options', 'Find me something spicy under ₹300']
+}

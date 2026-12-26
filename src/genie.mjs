@@ -2,7 +2,7 @@ import { AppError } from './store.mjs'
 import { allergenKeys, hasAllergenTag, normalize, restaurantById, safeDish, stricterDiet } from './catalog.mjs'
 import { parseIntent, planIntent } from './intent.mjs'
 import { safeQuestion } from './reply-guard.mjs'
-import { examplePrompts, reply as renderReply } from './replies.mjs'
+import { examplePrompts, mealTimePrompts, reply as renderReply } from './replies.mjs'
 import { detectLanguage, readAllergenNotice, readDiet, readReply } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
@@ -24,7 +24,7 @@ function plannerText(message, address) {
     .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|(?<![\w-])[\w-]{43}(?![\w-])/gi, '[id]')
 }
 
-export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy, orderForConfirmation, recentOrders }) {
+export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy, orderForConfirmation, recentOrders, now = Date.now }) {
   let usage = emptyUsage
   let note = ''
   const text = message.trim()
@@ -273,6 +273,10 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       if (state.unclearTurns >= 2 || /\b(?:already said|not listening|frustrated|again and again)\b/i.test(text)) {
         emit('suggestions', { items: examplePrompts })
         return say(words(repeated && state.unclearTurns === 2 ? 'repeated' : 'examples', { request: text }), 'clarify')
+      }
+      if (/^(?:something (?:nice|good|tasty)|what should i eat|suggest something)(?: please)?$/.test(selection)) {
+        emit('suggestions', { items: mealTimePrompts(now()) })
+        return say(words('clarify'), 'clarify')
       }
       const question = language === 'en' ? safeQuestion(plan.question) : undefined
       return say(question ?? words('clarify'), 'clarify')
