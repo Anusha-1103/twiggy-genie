@@ -161,12 +161,13 @@ test('Genie edits quantities and swaps a dish before accepting a fresh yes', asy
   }
   assert.match(await chat('find me something spicy under ₹850'), /"outcome":"preview"/)
   const original = (await client.call('view_cart')).items[0]
-  assert.match(await chat('make it two'), /"outcome":"preview"/)
+  assert.match(await chat('make that two'), /"outcome":"preview"/)
   assert.equal((await client.call('view_cart')).items[0].quantity, 2)
   assert.match(await chat('swap it for something less spicy'), /"outcome":"preview"/)
   const replacement = (await client.call('view_cart')).items[0]
   assert.equal(replacement.quantity, 2)
   assert.ok(replacement.spice_level < original.spice_level)
+  assert.equal(restaurantById.get(replacement.restaurant_id).cuisine, restaurantById.get(original.restaurant_id).cuisine)
   await assert.rejects(client.call('track_order'), code('ORDER_NOT_FOUND'))
   assert.match(await chat('yes'), /"outcome":"placed"/)
   assert.equal((await client.call('track_order')).items[0].id, replacement.id)
@@ -217,4 +218,64 @@ test('a lower budget offers a swap for an existing over-budget item', async () =
   assert.equal(restaurantById.get(cart.items[0].restaurant_id).cuisine, 'Chinese')
   await assert.rejects(client.call('place_order', { confirmation_id: previous.confirmation_id }), code('INVALID_CONFIRMATION'))
   await assert.rejects(client.call('track_order'), code('ORDER_NOT_FOUND'))
+})
+
+test('chat allergy wording restricts discovery until a fresh chat', async () => {
+  const { client, token } = await user()
+  const reply = await json('/api/chat', { message: 'I have a peanut allergy. I want Vada Pav.' }, token).then((res) => res.text())
+  assert.match(reply, /"outcome":"alternative"/)
+  assert.equal((await client.call('view_cart')).items.length, 0)
+  const knownPeanutDish = availableDish((item) => item.veg_type === 'veg' && item.allergens.includes('peanut'))
+  await assert.rejects(client.call('add_to_cart', { dish_id: knownPeanutDish.id }), code('UNSAFE_DISH'))
+  const choices = await client.call('search_restaurants', { query: 'vada pav' })
+  assert.equal(choices.restaurants.length, 0)
+  await json('/api/chat', null, token, 'DELETE')
+  assert.equal((await client.call('add_to_cart', { dish_id: knownPeanutDish.id })).items[0].id, knownPeanutDish.id)
+})
+
+test('unverified allergens block checkout until clarified and invalidate previous confirmation', async () => {
+  const { client, token } = await user()
+  const dish = availableDish((item) => item.veg_type === 'veg' && item.price <= 300 && item.allergens.includes('peanut'))
+  await client.call('add_to_cart', { dish_id: dish.id })
+  const preview = await client.call('preview_order')
+  async function chat(message) {
+    return json('/api/chat', { message }, token).then((res) => res.text())
+  }
+  assert.match(await chat('I am allergic to peanuts and coconut.'), /"text":"coconut\. "/)
+  await assert.rejects(client.call('place_order', { confirmation_id: preview.confirmation_id }), code('INVALID_CONFIRMATION'))
+  await assert.rejects(client.call('preview_order'), code('ALLERGY_UNCONFIRMED'))
+  assert.match(await chat('yes'), /"outcome":"clarify"/)
+  assert.match(await chat('show my cart'), /"outcome":"cart"/)
+  await assert.rejects(client.call('preview_order'), code('ALLERGY_UNCONFIRMED'))
+  assert.match(await chat('peanuts'), /"outcome":"clarify"/)
+  await assert.rejects(client.call('preview_order'), code('UNSAFE_DISH'))
+  const replacement = await chat('search')
+  assert.match(replacement, /"replacement":true/)
+  assert.match(await chat('option 1'), /"outcome":"preview"/)
+  const cart = await client.call('view_cart')
+  assert.equal(cart.items.length, 1)
+  assert.ok(!cart.items[0].allergens.includes('peanut'))
+  await assert.rejects(client.call('track_order'), code('ORDER_NOT_FOUND'))
+})
+
+test('cancellation requires a request and removing a line clears its preview', async () => {
+  const { client, token } = await user()
+  const dish = availableDish((item) => item.veg_type === 'veg' && item.price <= 300)
+  async function chat(message) {
+    return json('/api/chat', { message }, token).then((res) => res.text())
+  }
+  await client.call('add_to_cart', { dish_id: dish.id })
+  const first = await client.call('preview_order')
+  assert.match(await chat(`remove item ${dish.id}`), /"outcome":"cart"/)
+  assert.equal((await client.call('view_cart')).items.length, 0)
+  await assert.rejects(client.call('place_order', { confirmation_id: first.confirmation_id }), code('INVALID_CONFIRMATION'))
+  await client.call('add_to_cart', { dish_id: dish.id })
+  const preview = await client.call('preview_order')
+  const placed = await client.call('place_order', { confirmation_id: preview.confirmation_id })
+  for (const prompt of ['Don’t cancel my order', 'Can I cancel my order?', 'Cancel my order? Actually, keep it.']) {
+    assert.doesNotMatch(await chat(prompt), /"name":"cancel_order"/)
+    assert.equal((await client.call('track_order')).status, 'PLACED')
+  }
+  assert.match(await chat(`Please cancel order ${placed.order_id}`), /"outcome":"cancelled"/)
+  assert.equal((await client.call('track_order')).status, 'CANCELLED')
 })
