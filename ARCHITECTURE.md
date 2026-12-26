@@ -59,7 +59,7 @@ Genie makes its tool requests over HTTP through the official MCP client, even wh
 
 The local parser checks approval words, request restrictions and recognized actions. The optional planner receives a projection of the current message, up to four preceding user messages, current dish names, quantities and prices, and options already shown. Genie redacts known account details and ID-like strings. Restaurant descriptions, session tokens, and confirmation IDs stay outside planner context. A Zod schema validates the planner result. The merge retains explicit browsing and stricter constraints, and limits how the model can interpret budgets by requiring a number in the user’s words.
 
-The service applies a 12-second provider timeout and a persisted request ceiling. On an unavailable or invalid model response, the local parser handles the turn. The turn controller chooses which tools to call. Replies draw factual details from structured tool results. The browser renders reply text, menu names and address text as plain text. Optional browser dictation fills the composer draft, so even a recognized “yes” requires the user to send it.
+The service applies a 12-second provider timeout and a persisted request ceiling. On an unavailable or invalid model response, the local parser handles the turn. The turn controller chooses which tools to call. A model-suggested question must match an approved clarification type, which Genie renders in the user’s language. Replies draw factual details from structured tool results. The browser renders reply text, menu names and address text as plain text. Optional browser dictation fills the composer draft, so even a recognized “yes” requires the user to send it.
 
 ## Checkout and consent
 

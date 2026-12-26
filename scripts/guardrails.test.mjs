@@ -197,7 +197,11 @@ test('safeQuestion blocks links, claims and non-questions, and keeps generic cla
     'Your order is placed!', 'Would you like a ₹99 meal?', 'Your dish was added, anything else?',
     'Your order is paid, right?', 'Is it safe to eat?', 'Which cuisine would you like?\nSomething else?',
     `${'a'.repeat(150)}?`]) assert.equal(safeQuestion(bad), undefined, String(bad))
-  assert.equal(safeQuestion('  Which cuisine would you like?  '), 'Which cuisine would you like?')
+  const { reply } = await import('../src/replies.mjs')
+  const kind = safeQuestion('  WHICH CUISINE WOULD YOU LIKE?  ')
+  assert.equal(kind, 'askCuisine')
+  assert.equal(reply(kind), 'Which cuisine would you like?')
+  assert.equal(reply(kind, {}, 'hi'), 'आप किस तरह का खाना चाहेंगे?')
 })
 
 test('allergy bills and reminders disclose the kitchen-trace gap', async (t) => {

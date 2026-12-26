@@ -264,7 +264,8 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     if (plan.vegan) note = words('honey')
     if (plan.action === 'clarify') {
       if (state.pending) return remindBill(cart)
-      if (plan.question && !safeQuestion(plan.question) && usage.engine !== 'local' && usage.engine !== 'local_fallback') {
+      const questionKind = safeQuestion(plan.question)
+      if (plan.question && !questionKind && usage.engine !== 'local' && usage.engine !== 'local_fallback') {
         return say(words('clarify'), 'clarify')
       }
       const repeated = state.lastUnclear === selection
@@ -278,8 +279,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         emit('suggestions', { items: mealTimePrompts(now()) })
         return say(words('clarify'), 'clarify')
       }
-      const question = language === 'en' ? safeQuestion(plan.question) : undefined
-      return say(question ?? words('clarify'), 'clarify')
+      return say(words(questionKind ?? 'clarify'), 'clarify')
     }
     state.lastUnclear = undefined
     state.unclearTurns = 0

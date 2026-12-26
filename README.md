@@ -104,8 +104,8 @@ Measured locally on **27 December 2026 IST**. The suites start fresh in-memory u
 | Passed | **34 / 40 (85%)** | **33 / 33 (100%)** |
 | Constraint violations detected | **0** | **0** |
 | Mean MCP calls per scenario | 3.30 | 4.91 |
-| Mean latency | 65 ms | 118 ms |
-| p95 latency | 100 ms | 224 ms |
+| Mean latency | 44 ms | 67 ms |
+| p95 latency | 64 ms | 143 ms |
 | Model cost reported | $0 | Unavailable for mock fallback usage. No external API calls. |
 
 **Automated tests.** 135 passed in the local suite. Coverage includes per-user isolation, incompatible diet and allergen requests, stale and stolen approvals, concurrent approvals, lost checkout replies, booking after restart, browser markup safety, and voice drafts. In a separate local smoke run, 20 concurrent users reached preview in 631 ms wall time. Repeat it with `node --test scripts/reliability.test.mjs`.
