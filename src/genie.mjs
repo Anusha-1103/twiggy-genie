@@ -16,10 +16,21 @@ function rules(filters) {
   return { diet, allergens, max_total, max_eta }
 }
 
+function plannerText(message, address) {
+  let text = message
+  if (address) text = text.replace(new RegExp(address.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[address]')
+  return text.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]')
+    .replace(/\b\d+[\w-]*\s+[\w .-]{1,80}\b(?:road|street|avenue|lane|block|nagar)\b/gi, '[address]')
+    .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|(?<![\w-])[\w-]{43}(?![\w-])/gi, '[id]')
+}
+
 export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy }) {
   let usage = emptyUsage
   let note = ''
   const text = message.trim()
+  const redacted = plannerText(text, user.address)
+  const history = state.messages ?? []
+  state.messages = [...history, redacted].slice(-4)
   const language = state.language = detectLanguage(text, state.language)
   const words = (kind, facts) => renderReply(kind, facts, language)
   const notice = (cart) => cart.allergen_notice ? words('traceNotice') : ''
@@ -203,7 +214,10 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       await call('add_to_cart', { ...choices.input, dish_id: selectedDish.id })
       return await preview(state.lastFilters)
     }
-    const context = { hasCart: cart.items.length > 0 }
+    const context = { hasCart: cart.items.length > 0, redactedMessage: redacted, history,
+      cart: cart.items.map(({ name, quantity, price }) => ({ name, quantity, price })),
+      options: choices?.items.map(({ name, total, eta }) => ({ name, total, eta })) ?? [],
+    }
     let plan = recoveryAction
     if (!plan) {
       try {

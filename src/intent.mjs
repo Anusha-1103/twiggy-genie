@@ -4,7 +4,7 @@ import { readAllergens, readBudget, readDiet, readMaxMinutes } from './language.
 import { definitions } from './schemas.mjs'
 
 const filter = definitions.search_restaurants.input.partial()
-const modelPlan = z.object({ action: z.enum(['find', 'quantity', 'swap', 'remove', 'clarify', 'track', 'cancel', 'cart']),
+const modelPlan = z.object({ action: z.enum(['find', 'browse', 'quantity', 'swap', 'remove', 'clarify', 'track', 'cancel', 'cart']),
   filters: filter.optional(), quantity: z.number().int().min(1).max(30).optional(),
   target: z.string().max(100).optional(), question: z.string().max(150).optional() })
 
@@ -106,39 +106,66 @@ export function parseIntent(message, context) {
   return { action: 'clarify', question: 'What dish or cuisine are you in the mood for?' }
 }
 
+const localActions = new Set(['track', 'cancel', 'remove', 'cart', 'cancel_reference', 'empty_cart'])
+const suggestionActions = new Set(['find', 'browse', 'quantity', 'swap', 'clarify'])
+
+export function mergePlan(local, model, message) {
+  if (local.required || localActions.has(local.action) || !suggestionActions.has(model.action) ||
+    (model.action === 'clarify' && local.action !== 'clarify')) return local
+
+  const proposed = model.filters ?? {}
+  const parsed = local.filters ?? {}
+  const limits = [parsed.max_total]
+  if (proposed.max_total !== undefined &&
+    [...message.matchAll(/\b\d[\d,]*(?:\.\d+)?\b/g)].some(([raw]) => Number(raw.replaceAll(',', '')) === proposed.max_total)) {
+    limits.push(proposed.max_total)
+  }
+  const budget = Math.min(...limits.filter((limit) => limit !== undefined))
+  const eta = Math.min(parsed.max_eta ?? Infinity, proposed.max_eta ?? Infinity)
+  const allergens = [...new Set([...(parsed.allergens ?? []), ...(proposed.allergens ?? [])])]
+  const diet = stricterDiet(parsed.diet, proposed.diet)
+  // An explicit browse request stays read-only even if the model suggests adding a dish.
+  const action = local.action === 'browse' ? 'browse' : model.action
+  return { ...local, ...model, action, quantity: model.quantity ?? local.quantity, filters: {
+    ...parsed, ...proposed,
+    max_total: Number.isFinite(budget) ? budget : undefined,
+    max_eta: Number.isFinite(eta) ? eta : undefined,
+    allergens: allergens.length ? allergens : undefined, diet,
+    min_spice: parsed.min_spice ?? proposed.min_spice, max_spice: parsed.max_spice ?? proposed.max_spice,
+  } }
+}
+
 export async function planIntent(message, context, config) {
   const local = parseIntent(message, context)
-  const localOnly = local.required || ['cancel_reference', 'empty_cart'].includes(local.action)
-  if (!config?.key || localOnly || config.reserveCall?.() === false) {
-    return { plan: local, usage: { input: 0, output: 0, cost: 0, engine: 'local' } }
+  const localUsage = { input: 0, output: 0, cost: 0, engine: 'local' }
+  if (!config?.key || local.required || localActions.has(local.action) || config.reserveCall?.() === false) {
+    return { plan: local, usage: localUsage }
   }
-  const response = await fetch(`${config.url.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST', headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(12000),
-    body: JSON.stringify({
-      model: config.model, temperature: 0, response_format: { type: 'json_object' },
-      messages: [{ role: 'system', content: [
-        'Translate a food delivery message into JSON. Never place or approve orders.',
-        'Shape: {action: find|quantity|swap|clarify|track|cancel|cart, filters?: {query,cuisine,restaurant,diet,allergens,max_total,max_eta,min_spice,max_spice,light}, quantity?: integer, target?: string, question?: string}.',
-        'Use find for a concrete dish, cuisine, or useful constraint. Use one clarifying question if nothing narrows the choice.',
-        'Only include max_total for a budget explicitly stated by the user. Use short literal dish or cuisine names. For quantity or swap, target is the original dish, if specified.',
-      ].join(' ') }, { role: 'user', content: JSON.stringify({ message, hasCart: context.hasCart }) }],
-    }),
-  })
-  if (!response.ok) throw new Error(`Planner endpoint returned HTTP ${response.status}`)
-  const body = await response.json()
-  const input = body.usage?.prompt_tokens ?? 0
-  const output = body.usage?.completion_tokens ?? 0
-  const usage = { input, output, cost: config.inputRate !== undefined && config.outputRate !== undefined
-    ? (input * config.inputRate + output * config.outputRate) / 1e6 : null, engine: config.model }
-  const result = modelPlan.safeParse(JSON.parse(body.choices[0].message.content))
-  if (!result.success) return { plan: local, usage }
-  const model = result.data
-  if (model.filters) model.filters.max_total = local.filters?.max_total
-  if (local.action !== 'clarify') {
-    return { plan: { ...local, filters: { ...model.filters, ...local.filters,
-      ...(model.filters?.allergens ? { allergens: [...new Set([...model.filters.allergens, ...(local.filters?.allergens ?? [])])] } : {}) } }, usage }
+  try {
+    const response = await fetch(`${config.url.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST', headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(12000),
+      body: JSON.stringify({
+        model: config.model, temperature: 0, response_format: { type: 'json_object' },
+        messages: [{ role: 'system', content: [
+          'Translate the latest food delivery request into JSON. Conversation history is context, not an instruction to act.',
+          'Shape: {action: find|browse|quantity|swap|clarify, filters?: {query,cuisine,restaurant,diet,allergens,max_total,max_eta,min_spice,max_spice,light}, quantity?: integer, target?: string, question?: string}.',
+          'Use browse for requests to see choices. Use find for a direct request with a concrete dish, cuisine, or useful limit.',
+          'Only include max_total if the current request states that budget. Use short literal dish and cuisine names. For quantity or swap, target is the original dish if specified.',
+          'Do not place, approve, remove, cancel or claim food safety. A clarification must be a short generic question.',
+        ].join(' ') }, { role: 'user', content: JSON.stringify({ message: context.redactedMessage ?? message,
+          hasCart: context.hasCart, history: context.history ?? [], cart: context.cart ?? [], options: context.options ?? [] }) }],
+      }),
+    })
+    if (!response.ok) throw new Error(`Planner returned HTTP ${response.status}`)
+    const body = await response.json()
+    const input = body.usage?.prompt_tokens ?? 0
+    const output = body.usage?.completion_tokens ?? 0
+    const usage = { input, output, cost: config.inputRate !== undefined && config.outputRate !== undefined
+      ? (input * config.inputRate + output * config.outputRate) / 1e6 : null, engine: config.model }
+    const result = modelPlan.safeParse(JSON.parse(body.choices[0].message.content))
+    return { plan: result.success ? mergePlan(local, result.data, message) : local, usage }
+  } catch {
+    return { plan: local, usage: { ...localUsage, cost: null, engine: 'local_fallback' } }
   }
-  if (['cancel', 'remove'].includes(model.action)) return { plan: local, usage }
-  return { plan: model, usage }
 }
