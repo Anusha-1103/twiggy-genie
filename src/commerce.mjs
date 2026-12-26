@@ -3,6 +3,8 @@ import { allergenKeys, dishes, restaurants, restaurantById, dishById, safeDish, 
 import { AppError, clearChatRules, digest, opaque, readChatRules, saveChatRules, transaction } from './store.mjs'
 
 const statuses = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED']
+const money = (amount) => `₹${amount.toLocaleString('en-IN')}`
+const requiresSecondConfirmation = (total, budget) => total > 2000 || total > budget
 const matches = (name, query) => !query || normalize(query).split(' ').every((word) => normalize(name).includes(word))
 const relativeRating = (first, second) => second.rating - first.rating || first.price - second.price
 const openRestaurant = (restaurant) => {
@@ -68,9 +70,10 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
       }
     }
     const { max_total, max_eta, review_large_order } = cart.constraints
-    if (summary.total > (max_total ?? profile.budget) &&
+    const limit = max_total ?? profile.budget
+    if (summary.total > limit &&
       !(max_total === undefined && review_large_order && summary.total > 2000)) {
-      throw new AppError('OVER_BUDGET', 'This cart exceeds the current budget.')
+      throw new AppError('OVER_BUDGET', `This cart would total ${money(summary.total)}, above your ${money(limit)} limit.`)
     }
     if (summary.eta_minutes > (max_eta ?? Infinity)) {
       throw new AppError('ETA_EXCEEDED', 'This cart exceeds the delivery time limit.')
@@ -195,7 +198,8 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
         const result = checkCart(profile, cart)
         saveCart(id, cart)
         return { ...result, ...confirmation(id, cart.version, 1),
-          requires_second_confirmation: result.total > 2000, above_default_budget: result.total > profile.budget }
+          requires_second_confirmation: requiresSecondConfirmation(result.total, profile.budget),
+          above_default_budget: result.total > profile.budget }
       })
     },
     place_order(id, input) {
@@ -207,9 +211,10 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
           throw new AppError('INVALID_CONFIRMATION', 'Preview the current cart to get a fresh confirmation.', 409)
         }
         const summary = checkCart(profile, cart)
-        if (summary.total > 2000 && key.stage === 1) {
+        if (requiresSecondConfirmation(summary.total, profile.budget) && key.stage === 1) {
+          const reason = summary.total > 2000 ? '₹2,000' : `your ${money(profile.budget)} default budget`
           return { status: 'RECONFIRMATION_REQUIRED', ...confirmation(id, cart.version, 2),
-            total: summary.total, message: 'This total is above ₹2,000. Ask the user for a second confirmation.' }
+            total: summary.total, message: `This total is above ${reason}. Ask the user for a second confirmation.` }
         }
         const orderId = randomUUID()
         db.prepare('INSERT INTO orders (id, user_id, created, snapshot) VALUES (?, ?, ?, ?)')

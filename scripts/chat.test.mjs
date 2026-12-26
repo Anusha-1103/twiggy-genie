@@ -131,3 +131,80 @@ test('profile placeholders do not hide the menu, and untagged fish is blocked', 
   assert.ok((await fish.mcp.call('search_restaurants')).restaurants.length > 0)
   await assert.rejects(fish.mcp.call('add_to_cart', { dish_id: untagged.id }), { code: 'UNSAFE_DISH' })
 })
+
+test('a rupee limit after the dish name applies to the whole cart', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 500 })
+  const result = await say('dosa, 100 rupees max')
+  assert.ok(result.carts.every(({ total }) => total <= 100))
+  assert.ok((await mcp.call('view_cart')).total <= 100)
+})
+
+test('an hour delivery limit is not treated as a one-rupee budget', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 500 })
+  const result = await say('order dosa within 1 hour')
+  assert.equal(result.outcome, 'preview')
+  const cart = await mcp.call('view_cart')
+  assert.ok(cart.total > 1 && cart.total <= 500)
+  assert.ok(cart.eta_minutes <= 60)
+})
+
+test('accepting an exact budget increase previews two portions without placing an order', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 500 })
+  const preview = await say("order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian")
+  assert.equal(preview.outcome, 'preview')
+  const before = await mcp.call('view_cart')
+  const newTotal = before.total * 2
+  assert.ok(before.total <= 300 && newTotal > 300)
+  const offer = await say('make it two')
+  assert.match(offer.text, new RegExp(`₹${newTotal}`))
+  assert.match(offer.text, /₹300/)
+  assert.match(offer.text, /raise.*(?:budget|limit).*\?/i)
+  assert.deepEqual(await mcp.call('view_cart'), before)
+
+  const next = await say('yes')
+  assert.equal(next.outcome, 'preview')
+  assert.equal(next.orders.length, 0)
+  const after = await mcp.call('view_cart')
+  assert.equal(after.total, newTotal)
+  assert.equal(after.items[0].quantity, 2)
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+  await assert.rejects(mcp.call('add_to_cart', { dish_id: after.items[0].id }), (error) =>
+    error.code === 'OVER_BUDGET' && error.message.includes(`₹${newTotal + before.total}`) && error.message.includes(`₹${newTotal}`))
+})
+
+for (const quantity of [6, 25]) {
+  test(`a change to ${quantity} dosas asks to raise the default budget before changing the cart`, async (t) => {
+    const { mcp, say } = await chatUser(t, { budget: 500 })
+    assert.equal((await say('dosa')).outcome, 'preview')
+    const before = await mcp.call('view_cart')
+    const total = before.total * quantity
+    assert.ok(total > 500)
+    const offer = await say(`make it ${quantity}`)
+    assert.ok(offer.text.includes(`₹${total.toLocaleString('en-IN')}`))
+    assert.match(offer.text, /₹500/)
+    assert.match(offer.text, /raise.*(?:budget|limit).*\?/i)
+    assert.deepEqual(await mcp.call('view_cart'), before)
+    const accepted = await say('yes')
+    assert.equal(accepted.outcome, 'preview')
+    assert.equal(accepted.orders.length, 0)
+    const cart = await mcp.call('view_cart')
+    assert.equal(cart.total, total)
+    assert.equal(cart.items[0].quantity, quantity)
+  })
+}
+
+test('MCP requires a second approval above the profile budget even under ₹2,000', async (t) => {
+  const { mcp } = await chatUser(t, { budget: 500 })
+  const dish = menuDish((item) => item.veg_type === 'veg' && item.price > 200 && item.price < 500)
+  const cart = await mcp.call('add_to_cart', { dish_id: dish.id, quantity: 3, max_total: 5000 })
+  assert.ok(cart.total > 500 && cart.total < 2000)
+  const preview = await mcp.call('preview_order')
+  const first = await mcp.call('place_order', { confirmation_id: preview.confirmation_id })
+  assert.equal(first.status, 'RECONFIRMATION_REQUIRED')
+  assert.equal(preview.requires_second_confirmation, true)
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+  await assert.rejects(mcp.call('place_order', { confirmation_id: preview.confirmation_id }), { code: 'INVALID_CONFIRMATION' })
+  const order = await mcp.call('place_order', { confirmation_id: first.confirmation_id })
+  assert.equal(order.status, 'PLACED')
+  assert.equal(order.total, cart.total)
+})

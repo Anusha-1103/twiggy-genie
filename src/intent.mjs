@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { dishes, restaurants, normalize } from './catalog.mjs'
-import { readAllergens, readDiet } from './language.mjs'
+import { readAllergens, readBudget, readDiet, readMaxMinutes } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
 const filter = definitions.search_restaurants.input.partial()
@@ -22,10 +22,10 @@ export function parseIntent(message, context) {
   let quantity = quantityOf(text.match(/\b(?:make it|for|quantity(?: to)?|x) (\d+|one|two|three|four|five|six|ek|do|teen)\b/)?.[1]) ??
     quantityOf(text.match(/\b(?:order|get me|add|give me)\s*(\d+|one|two|three|four|five|six)\s+[a-z]/)?.[1]) ?? 1
   quantity = Math.max(1, Math.min(30, quantity))
-  const maxTotal = text.match(/\b(?:under|below|up to|max(?:imum)?|budget(?: of| is)?|within)\s*(?:₹|rs\.?\s*)?(\d+(?:,\d{3})*)\b(?!\s*(?:min|minute))/)
-  const eta = text.match(/\b(\d+)\s*(?:minutes?|mins?)\b/)
-  if (maxTotal) filters.max_total = Number(maxTotal[1].replaceAll(',', ''))
-  if (eta) filters.max_eta = Number(eta[1])
+  const maxTotal = readBudget(message)
+  const eta = readMaxMinutes(message)
+  if (maxTotal !== undefined) filters.max_total = maxTotal
+  if (eta !== undefined) filters.max_eta = eta
   const exclusions = readAllergens(message).known
   if (exclusions.length) filters.allergens = exclusions
   const diet = readDiet(message)

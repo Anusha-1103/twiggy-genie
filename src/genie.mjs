@@ -55,9 +55,12 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     const result = await call('preview_order', cartRules(filters))
     state.pending = { id: result.confirmation_id, stage: 1 }
     const label = `${describeItems(result)} for ${money(result.total)}, arriving in about ${result.eta_minutes} minutes.`
+    const above = result.total > 2000
+      ? `₹2,000${result.above_default_budget ? ' and your default budget' : ''}`
+      : `your ${money(user.budget)} default budget`
     const warning = result.requires_second_confirmation
-      ? ` This exceeds ₹2,000${result.above_default_budget ? ' and your default budget' : ''}. I’ll ask you to confirm the total again before placing it.`
-      : result.above_default_budget ? ' This uses the budget you entered for this order.' : ''
+      ? ` This exceeds ${above}. I’ll ask you to confirm the total again before placing it.`
+      : ''
     return say(`Your cart has ${label}${warning} Reply “yes” to confirm.`, 'preview')
   }
 
@@ -141,11 +144,16 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       const line = lines[0]
       if (plan.action === 'quantity') {
         if (!plan.quantity) return say('How many portions would you like?', 'clarify')
-        if (line.price * plan.quantity > 2000 && !filters.max_total && !prior.max_total) {
-          filters.review_large_order = true
+        const restrictions = rules({ ...prior, ...filters })
+        const nextTotal = Math.round((cart.total - line.line_total + line.price * plan.quantity) * 100) / 100
+        const cap = restrictions.max_total ?? user.budget
+        const change = { ...cartRules(restrictions), dish_id: line.id, quantity: plan.quantity, mode: 'set' }
+        if (nextTotal > cap) {
+          state.offer = { version: cart.version, input: { ...change, max_total: nextTotal },
+            filters: { ...prior, ...filters, ...restrictions, max_total: nextTotal } }
+          return say(`${plan.quantity} portions would bring your cart to ${money(nextTotal)}, above your ${money(cap)} limit. Shall I raise the limit to ${money(nextTotal)} for this order?`, 'budget_offer')
         }
-        await call('add_to_cart', { ...cartRules(filters), review_large_order: filters.review_large_order,
-          dish_id: line.id, quantity: plan.quantity, mode: 'set' })
+        await call('add_to_cart', change)
       } else {
         const swaps = { ...rules(prior), ...filters, quantity: line.quantity,
           max_total: filters.max_total ?? prior.max_total ?? user.budget }

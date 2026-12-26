@@ -63,3 +63,25 @@ export function readDiet(message) {
   if (/\bnon ?veg(?:etarian)?\b/.test(text)) return 'nonveg'
   if (/\b(vegetarian|veg)\b/.test(text)) return 'veg'
 }
+
+const amount = '(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)(?!\\d|[,.]\\d)'
+const currency = '(?:₹|rs\\.?|inr)'
+const budgetBefore = new RegExp(
+  `\\b(?:under|below|less than|not more than|no more than|at most|up to|within|max(?:imum)?(?: budget)?|budget(?: of| is)?)\\s*[:=]?\\s*(?:${currency}\\s*)?${amount}\\b(?!\\s*(?:hours?|hrs?|h|minutes?|mins?|m)\\b)`, 'gi')
+const budgetAfter = new RegExp(
+  `(?:${currency}\\s*|\\b)${amount}\\s*(?:(?:rupees?|rs\\.?|inr)\\s*)?(?:max(?:imum)?|ke andar|se kam|tak)\\b`, 'gi')
+const duration = /\b(?:(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b(?:\s+(?:and\s+)?(\d+)\s*(?:minutes?|mins?|m)\b)?|(\d+)\s*(?:minutes?|mins?|m)\b|half\s+(?:an?\s+)?hour\b)/gi
+
+export function readBudget(text) {
+  const matches = [...text.matchAll(budgetBefore), ...text.matchAll(budgetAfter)]
+  return matches.length ? Math.min(...matches.map((match) => Number(match[1].replaceAll(',', '')))) : undefined
+}
+
+export function readMaxMinutes(text) {
+  const matches = [...text.matchAll(duration)]
+  if (!matches.length) return undefined
+  return Math.min(...matches.map(([, hours, moreMinutes, minutes]) => {
+    if (hours !== undefined) return Math.floor(Number(hours) * 60 + Number(moreMinutes ?? 0))
+    return minutes === undefined ? 30 : Number(minutes)
+  }))
+}
