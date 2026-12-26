@@ -1,3 +1,5 @@
+import { setupVoice } from './voice.js'
+
 const byId = (id) => document.getElementById(id)
 const form = byId('composer')
 const messages = byId('messages')
@@ -332,6 +334,7 @@ async function send(text, displayText = text) {
     transcript = [...transcript, { user: displayText, reply: reply.textContent }].slice(-40)
     try { sessionStorage.setItem(transcriptKey, JSON.stringify(transcript)) } catch { /* The active conversation remains visible. */ }
     byId('chat-status').textContent = ''
+    speakReply(reply.textContent)
   } catch (error) {
     if (error.status === 401) {
       useToken(null, true)
@@ -381,6 +384,8 @@ function authMode(next) {
 }
 
 form.addEventListener('submit', (event) => { event.preventDefault(); void send(box.value) })
+const speakReply = setupVoice({ mic: byId('microphone'), lang: byId('voice-language'), dictation: byId('dictation'),
+  box, read: byId('read-replies'), readLabel: byId('read-replies-label'), status: byId('voice-status') })
 box.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()

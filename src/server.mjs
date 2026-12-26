@@ -96,7 +96,7 @@ export async function startServer(options = {}) {
     }
     res.set({
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-      'Permissions-Policy': 'geolocation=(self), microphone=(), camera=()',
+      'Permissions-Policy': 'geolocation=(self), microphone=(self), camera=()',
       'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     })
     if (req.secure || publicHttps) res.set('Strict-Transport-Security', 'max-age=31536000')

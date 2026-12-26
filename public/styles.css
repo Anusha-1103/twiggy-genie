@@ -92,6 +92,10 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--orange); outlin
 .cart-line small { color: var(--subtle); }
 .composer-status { margin: 6px 0 0; color: var(--subtle); font-size: 13px; line-height: 1.4; }
 .composer-status:empty { display: none; }
+.voice-options { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; color: var(--subtle); font-size: 12px; }
+.voice-options > [hidden] { display: none; }
+.voice-options > :not([hidden]) { margin-top: 8px; }
+.voice-options :is(select, button) { min-height: 30px; font: inherit; }
 .quantity-controls { display: flex; flex-wrap: wrap; gap: 6px; grid-column: 1 / -1; }
 .cart-remove { min-width: 36px; min-height: 36px; padding: 4px 8px; border: 1px solid #cabbab; border-radius: 8px; background: transparent; color: #8c2d15; }
 

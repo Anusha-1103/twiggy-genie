@@ -46,6 +46,15 @@
         </form>
         <p id="chat-status" class="composer-status" role="status"></p>
         <p id="reply-announcement" class="sr-only" role="status"></p>
+        <div class="voice-options">
+          <div id="dictation" hidden>
+            <label class="sr-only" for="voice-language">Dictation language</label>
+            <select id="voice-language"><option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option></select>
+            <button id="microphone" class="secondary" type="button" aria-pressed="false">Microphone</button>
+          </div>
+          <label id="read-replies-label" hidden><input id="read-replies" type="checkbox" autocomplete="off"> Read replies aloud</label>
+        </div>
+        <p id="voice-status" class="composer-status" role="status"></p>
         <span class="composer-note">Genie asks for your approval before placing an order.</span>
       </div>
     </main>

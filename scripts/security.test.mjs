@@ -277,9 +277,9 @@ test('tracking allows three streams and closes revoked and expired sessions', as
   assert.ok((await readers[2].read()).done)
 })
 
-test('permissions policy allows own location and HSTS is enabled only for HTTPS deployments', async (t) => {
+test('permissions policy restricts location and microphone to this app and enables HSTS on HTTPS deployments', async (t) => {
   const local = await request('/', { method: 'GET', headers: { 'X-Forwarded-Proto': 'https' } })
-  assert.equal(local.headers.get('permissions-policy'), 'geolocation=(self), microphone=(), camera=()')
+  assert.equal(local.headers.get('permissions-policy'), 'geolocation=(self), microphone=(self), camera=()')
   assert.equal(local.headers.get('strict-transport-security'), null)
   const hosted = await startServer({ dbPath: ':memory:', port: 0, planner: {}, publicHttps: true })
   t.after(() => hosted.close())
@@ -300,7 +300,7 @@ test('cart and profile render markup-like names or addresses as literal text', a
     addEventListener() {}
     set innerHTML(_value) { assert.fail('Use textContent for customer and menu data') }
   }
-  await runInNewContext(`${code.slice(0, code.indexOf("form.addEventListener('submit'"))}\nrefresh()`, {
+  await runInNewContext(`${code.slice(code.indexOf('const byId'), code.indexOf("form.addEventListener('submit'"))}\nrefresh()`, {
     document: {
       getElementById(id) {
         if (!nodes.has(id)) nodes.set(id, new Element())
