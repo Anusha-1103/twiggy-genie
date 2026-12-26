@@ -4,6 +4,7 @@ const messages = byId('messages')
 const box = byId('message')
 const dialog = byId('account-dialog')
 const authForm = byId('auth-form')
+const deleteForm = byId('delete-account-form')
 let token = sessionStorage.getItem('twiggy-token')
 let guest = sessionStorage.getItem('twiggy-guest') !== 'false'
 let mode = 'signup'
@@ -280,6 +281,10 @@ byId('account').addEventListener('click', () => {
   dialog.showModal()
 })
 byId('close-account').addEventListener('click', () => dialog.close())
+dialog.addEventListener('close', () => {
+  showDeleteAccount(false)
+  byId('account-error').textContent = ''
+})
 for (const tab of dialog.querySelectorAll('[data-mode]')) tab.addEventListener('click', () => authMode(tab.dataset.mode))
 byId('location').addEventListener('click', () => {
   if (!navigator.geolocation) return
@@ -314,10 +319,43 @@ authForm.addEventListener('submit', async (event) => {
     byId('auth-submit').disabled = false
   }
 })
-byId('logout').addEventListener('click', async () => {
-  await request('/api/auth/logout', { method: 'POST' }).catch(() => {})
-  useToken(null, true)
-  location.reload()
+function showDeleteAccount(show) {
+  deleteForm.reset()
+  deleteForm.hidden = !show
+  byId('show-delete-account').setAttribute('aria-expanded', String(show))
+  if (show) deleteForm.elements.password.focus()
+}
+
+const accountActions = ['logout', 'logout-all', 'show-delete-account', 'delete-account-submit', 'cancel-delete-account']
+  .map(byId)
+
+async function finishAccountAction(path, options) {
+  if (accountActions[0].disabled) return
+  for (const button of accountActions) button.disabled = true
+  byId('account-error').textContent = ''
+  try {
+    await request(path, options)
+    useToken(null, true)
+    location.reload()
+  } catch (error) {
+    byId('account-error').textContent = error.message
+  } finally {
+    for (const button of accountActions) button.disabled = false
+  }
+}
+
+byId('logout').addEventListener('click', () => finishAccountAction('/api/auth/logout', { method: 'POST' }))
+byId('logout-all').addEventListener('click', () => finishAccountAction('/api/auth/logout-all', { method: 'POST' }))
+byId('show-delete-account').addEventListener('click', () => showDeleteAccount(true))
+byId('cancel-delete-account').addEventListener('click', () => {
+  showDeleteAccount(false)
+  byId('show-delete-account').focus()
+})
+deleteForm.addEventListener('submit', (event) => {
+  event.preventDefault()
+  const password = deleteForm.elements.password.value
+  deleteForm.reset()
+  void finishAccountAction('/api/auth/account', { method: 'DELETE', body: { password } })
 })
 
 const cityPicker = byId('city-select')

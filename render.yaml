@@ -11,5 +11,9 @@ services:
       mountPath: /app/storage
       sizeGB: 1
     envVars:
+      - key: PUBLIC_HTTPS
+        value: "true"
+      - key: LLM_DAILY_LIMIT
+        value: "100"
       - key: ENABLE_EVAL_TOKENS
         value: "true"

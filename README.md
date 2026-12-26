@@ -113,3 +113,12 @@ Failures remained visible in the results:
 The seven regression tests cover account login, typed MCP tools, diet and allergen filtering, availability, prompt injection, confirmation isolation and expiry, high-value reapproval, lifecycle, cancellation, and multi-turn cart edits. MCP Inspector connected to the local Streamable HTTP endpoint and listed all eight tools. A browser smoke test verified the cart preview, explicit approval, and pushed order status.
 
 To measure the model-backed mode, set the optional planner credentials and run `npm run eval -- --model`. Supply both USD-per-million rate settings to calculate cost from provider token usage. With no rate settings, model cost is reported as unknown.
+
+### Security checks (27 December 2026 IST)
+
+- `npm audit --omit=dev` reported **0 known vulnerabilities** in the production dependency tree.
+- A local scan of all 8 commits reachable from Git refs and reflogs checked 61 unique blobs for common credential patterns and sensitive filenames. It found **0 candidates**. The scan covers the local history and the patterns checked.
+
+Run `node --test scripts/security.test.mjs` for the request limits, account deletion, stream revocation, and privacy tests. The suite uses synthetic accounts and a local model stub.
+
+`LLM_DAILY_LIMIT` defaults to 100 model requests per UTC day across all users. The limit persists in SQLite, and Genie uses local parsing after it is reached. The Render Blueprint sets `PUBLIC_HTTPS=true` because Render terminates HTTPS at its edge and redirects public HTTP. [Render web service documentation](https://render.com/docs/web-services)

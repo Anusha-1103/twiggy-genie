@@ -100,7 +100,8 @@ export function parseIntent(message, context) {
 
 export async function planIntent(message, context, config) {
   const local = parseIntent(message, context)
-  if (!config?.key || local.required || ['cancel_reference', 'empty_cart'].includes(local.action)) {
+  const localOnly = local.required || ['cancel_reference', 'empty_cart'].includes(local.action)
+  if (!config?.key || localOnly || config.reserveCall?.() === false) {
     return { plan: local, usage: { input: 0, output: 0, cost: 0, engine: 'local' } }
   }
   const response = await fetch(`${config.url.replace(/\/$/, '')}/chat/completions`, {
