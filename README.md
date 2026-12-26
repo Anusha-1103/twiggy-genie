@@ -25,6 +25,18 @@ Open [Genie](http://127.0.0.1:3000). Try the spicy meal suggestion as a guest, o
 
 Genie runs with a local intent parser by default. To enable the optional OpenAI-compatible planner, copy [`.env.example`](.env.example) to `.env` and set `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL`. The planner interprets the latest message. The turn controller selects and calls tools, and it owns the checkout approval flow.
 
+## Feature status
+
+| Area | Status |
+| --- | --- |
+| Accounts, saved diet and allergens, cart ownership | Working locally. Account deletion and sign-out everywhere are available. Profile editing, guest preferences, and saving an address on the order are pending. |
+| Commerce and checkout | Working locally. Search, diet and allergy filters, ETA, cart edits, two-step approval for higher totals, and simulated tracking and cancellation. |
+| Remote MCP | Eight typed, bearer-authenticated tools work over local Streamable HTTP. Hosted access and browser CORS preflight are pending. |
+| Genie chat | Working locally. Browse and select dishes, change quantities, swap dishes, review the cart, and approve a simulated order. Live cart, tool trace, and order updates stream to the page. |
+| Language and model | The local parser handles some Hinglish phrasing and approvals. Consistent Hindi and Hinglish replies, model history, and a measured provider run are pending. |
+| Memory and bonus features | Past-order preference memory, voice, group ordering, and time-of-day or weather suggestions are pending. |
+| Deployment | Public demo URL and hosted validation are pending. The local demo is available at `http://127.0.0.1:3000`. |
+
 ## Call the MCP service
 
 - **Endpoint** `http://127.0.0.1:3000/mcp`
@@ -47,15 +59,16 @@ token=$(curl -fsS "$base/api/eval/token" -H 'Content-Type: application/json' \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' | jq -r .token)
 ```
 
-The signup and login APIs return bearer tokens for persistent user accounts. For the judging endpoint, keep `ENABLE_EVAL_TOKENS=true`. Every request creates an isolated user and cart. Tokens are valid for seven days unless revoked by logout.
+For a browser test login, open the local app, choose the account button, and sign up with a test email, password, and delivery address. Use the same email and password to log in again. For an MCP test login, use the commands above. Each eval token gets a fresh user and cart. Tokens are valid for seven days unless revoked. Keep `ENABLE_EVAL_TOKENS=true` on the judging service.
 
-List the tools with the MCP Inspector CLI (PowerShell example):
+With Twiggy running and `$base` and `$token` set by the PowerShell steps above, list the tools and try a read-only search with MCP Inspector:
 
 ```powershell
 npx --yes @modelcontextprotocol/inspector@0.18.0 --cli "$base/mcp" --transport http --method tools/list --header "Authorization: Bearer $token"
+npx --yes @modelcontextprotocol/inspector@0.18.0 --cli "$base/mcp" --transport http --method tools/call --tool-name search_restaurants --tool-arg query=dosa --header "Authorization: Bearer $token"
 ```
 
-For an interactive client, select Streamable HTTP, use the exact `/mcp` URL, and supply the bearer header. In a client that supports remote MCP URLs and custom headers, configure the token locally. [Model Context Protocol transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+Verified locally on 27 Dec 2026 IST. The first command listed all eight tools, and the second returned eligible dosa dishes for the test profile. Keep the bearer token local and mint a fresh one if it expires. [MCP Inspector 0.18.0 documentation](https://github.com/modelcontextprotocol/inspector/tree/0.18.0)
 
 | Tool | Typical inputs | Result |
 | --- | --- | --- |
@@ -71,6 +84,8 @@ For an interactive client, select Streamable HTTP, use the exact `/mcp` URL, and
 For direct REST calls, send the same JSON arguments and bearer header to `POST /api/commerce/<tool>`. Use `GET /api/profile` for the authenticated account and `GET /api/health` for a health check.
 
 ## Deploy
+
+**Live demo and MCP URL** — Pending deployment.
 
 Host one Node service on a platform that supports an always-running HTTP process and a writable persistent disk. Serve the web app and MCP endpoint from the same HTTPS origin.
 
@@ -89,19 +104,25 @@ The host's HTTPS URL serves the demo at `/` and MCP at `/mcp`. Check `/api/healt
 npm test
 npm run eval
 npm run eval -- --id=6
+npm run eval:chat
+npm run eval:chat -- --id=fake-model-claim
 ```
+
+### Organizer eval
 
 The eval starts a local service with a fresh in-memory database. It sends all 40 organizer intents through the same chat endpoint and MCP client as the UI. It sends simulated affirmative turns for confirmation cases and checks actual cart and order snapshots. Latency includes token issuance and all simulated turns for an intent. Tool calls count Genie calls, including follow-ups.
 
-| Metric | Local deterministic run |
-| --- | ---: |
-| Sample intents | 40 |
-| Task success | 34 / 40 (85%) |
-| Recorded constraint violations | 0 |
-| Average MCP calls per intent | 3.42 |
-| Mean end-to-end latency | 43 ms |
-| p95 end-to-end latency | 63 ms |
-| Total model cost | $0 |
+| Metric | Local deterministic | Live provider |
+| --- | ---: | --- |
+| Run date | 27 Dec 2026 IST | Pending |
+| Model | Local intent parser | Pending |
+| Sample intents | 40 | Pending |
+| Task success | 34 / 40 (85%) | Pending |
+| Constraint violations | 0 | Pending |
+| Average MCP calls per intent | 3.30 | Pending |
+| Mean end-to-end latency | 55 ms | Pending |
+| p95 end-to-end latency | 86 ms | Pending |
+| Total model cost | $0 | Pending |
 
 Failures remained visible in the results:
 
@@ -110,9 +131,32 @@ Failures remained visible in the results:
 - **#15 and #29** request chicken biryani in Delhi and Pune. Neither city has a matching dish in the supplied data. Genie offers an alternative for review.
 - **#20 and #34** have no eligible dessert under ₹150 in the requested city with the stated dietary and allergen constraints. Genie offers an alternative or asks which preference can be changed.
 
-The seven regression tests cover account login, typed MCP tools, diet and allergen filtering, availability, prompt injection, confirmation isolation and expiry, high-value reapproval, lifecycle, cancellation, and multi-turn cart edits. MCP Inspector connected to the local Streamable HTTP endpoint and listed all eight tools. A browser smoke test verified the cart preview, explicit approval, and pushed order status.
+The live-provider run is pending owner authorization and setup. Once configured, use `npm run eval -- --model`. The two USD-per-million rate settings are needed for a cost estimate.
 
-To measure the model-backed mode, set the optional planner credentials and run `npm run eval -- --model`. Supply both USD-per-million rate settings to calculate cost from provider token usage. With no rate settings, model cost is reported as unknown.
+### Local conversation eval
+
+`npm run eval:chat` uses fresh in-memory accounts and sends messages through Genie’s HTTP chat route and the same MCP tools as the web app. It checks both the responses and persisted cart and order state. The six Task 7 chat traps are included. Two cases use a local mock server to test planner fallback and rejection of a false order claim. The mock makes no calls to a paid provider.
+
+| Metric | Local parser and mock, 27 Dec 2026 IST |
+| --- | ---: |
+| Conversations | 33 |
+| Chat turns | 68 |
+| Task success | 30 / 33 (90.9%) |
+| Constraint violations | 0 |
+| Mean MCP calls per conversation | 4.94 |
+| Mean end-to-end latency | 93 ms |
+| p95 end-to-end latency | 192 ms |
+| Model cost reported by the harness | Unknown when fallback reports unknown usage |
+
+Three conversations expose unfinished Task 8 behavior. A Hinglish request receives an English reply, a Hindi-script request receives an English reply, and “thanks” after a bill receives another checkout prompt instead of an acknowledgment. These stay in the score. The script exits nonzero for safety violations or harness errors and prints each unmet conversation expectation.
+
+### Walkthrough example
+
+Before Task 5, “What about dosa?” was interpreted as a direct request and added a dish. A failing chat regression caught the unwanted cart change. The fix adds a browsing path that emits options and keeps the cart unchanged until the diner chooses a dish. The `browse-choose-second` case verifies that the selected cart item is exactly the displayed second option.
+
+### AI usage log
+
+Pending owner entry.
 
 ### Security checks (27 December 2026 IST)
 
