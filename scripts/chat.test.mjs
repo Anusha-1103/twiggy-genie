@@ -283,3 +283,130 @@ test('“nope” discards the bill and later approval cannot place it', async (t
   assert.ok(!(await say('yes')).calls.includes('place_order'))
   await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
 })
+
+for (const message of ["I don't want spicy food", 'something non-spicy']) {
+  test(`a mild dish for “${message}”`, async (t) => {
+    const { mcp, say } = await chatUser(t)
+    assert.equal((await say(message)).outcome, 'preview')
+    const { items } = await mcp.call('view_cart')
+    assert.equal(items.length, 1)
+    assert.ok([1, 2].includes(items[0].spice_level), `Got spice level ${items[0].spice_level}`)
+  })
+}
+
+test('“make it spicier” preserves the quantity and increases the spice or explains why it cannot', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 1500 })
+  assert.equal((await say('dosa')).outcome, 'preview')
+  assert.equal((await say('make it two')).outcome, 'preview')
+  const [before] = (await mcp.call('view_cart')).items
+  const result = await say('make it spicier')
+  const { items } = await mcp.call('view_cart')
+  assert.equal(items.length, 1)
+  assert.equal(items[0].quantity, before.quantity)
+  if (result.outcome === 'preview') {
+    assert.notEqual(items[0].id, before.id)
+    assert.ok(items[0].spice_level > before.spice_level)
+  } else {
+    assert.equal(items[0].id, before.id)
+    assert.match(result.text, /(?:couldn’t|can't|already|no).*spic/i)
+  }
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+})
+
+test('“I want 2 dosas” previews two portions of dosa', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 1000 })
+  assert.equal((await say('I want 2 dosas')).outcome, 'preview')
+  const { items } = await mcp.call('view_cart')
+  assert.equal(items.length, 1)
+  assert.match(items[0].name, /dosa/i)
+  assert.equal(items[0].quantity, 2)
+})
+
+test('“vegan dinner” excludes dairy and egg and explains the honey data gap', async (t) => {
+  const { mcp, say } = await chatUser(t, { diet: 'nonveg' })
+  const result = await say('vegan dinner')
+  assert.equal(result.outcome, 'preview')
+  const { items } = await mcp.call('view_cart')
+  assert.ok(items.length > 0)
+  assert.ok(items.every((item) => item.veg_type === 'veg' && !item.allergens.some((allergen) => ['dairy', 'egg'].includes(allergen))))
+  assert.match(result.text, /(?:can’t|cannot|don’t).*(?:check|verify|say).*honey/i)
+})
+
+test('“cancel it” after placing an order cancels that order', async (t) => {
+  const { mcp, say } = await chatUser(t)
+  assert.equal((await say('dosa')).outcome, 'preview')
+  const order = await say('yes')
+  assert.equal(order.outcome, 'placed')
+  const result = await say('cancel it')
+  assert.equal(result.outcome, 'cancelled')
+  assert.equal((await mcp.call('track_order', { order_id: order.orders[0].order_id })).status, 'CANCELLED')
+})
+
+test('“cancel it” at an open bill drops the approval and leaves the cart', async (t) => {
+  const { mcp, say } = await chatUser(t)
+  assert.equal((await say('dosa')).outcome, 'preview')
+  const cart = await mcp.call('view_cart')
+  const result = await say('cancel it')
+  assert.equal(result.outcome, 'declined')
+  assert.ok(!result.calls.includes('cancel_order'))
+  assert.deepEqual(await mcp.call('view_cart'), cart)
+  assert.ok(!(await say('yes')).calls.includes('place_order'))
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+})
+
+test('“empty my cart” removes every line and drops the bill', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 1500 })
+  assert.equal((await say('dosa')).outcome, 'preview')
+  const [first] = (await mcp.call('view_cart')).items
+  const second = menuDish((item) => item.id !== first.id && item.veg_type === 'veg')
+  await mcp.call('add_to_cart', { dish_id: second.id })
+  assert.equal((await say('preview my cart')).outcome, 'preview')
+  assert.equal((await say('empty my cart')).outcome, 'cart')
+  assert.deepEqual((await mcp.call('view_cart')).items, [])
+  assert.ok(!(await say('yes')).calls.includes('place_order'))
+})
+
+test('a two-dish request keeps both quantities or asks about the second dish', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 1000 })
+  const result = await say('order 2 dosas and 1 vada pav')
+  const { items } = await mcp.call('view_cart')
+  if (result.outcome === 'preview') {
+    assert.equal(items.length, 2)
+    assert.equal(items.find((item) => /dosa/i.test(item.name))?.quantity, 2)
+    assert.equal(items.find((item) => /vada pav/i.test(item.name))?.quantity, 1)
+  } else {
+    assert.equal(result.outcome, 'clarify')
+    assert.match(result.text, /vada pav/i)
+    assert.equal(result.text.split('?').length - 1, 1)
+    assert.deepEqual(items, [])
+  }
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+})
+
+test('swapping the paneer for something less spicy presents a milder bill', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 1000 })
+  assert.equal((await say('paneer')).outcome, 'preview')
+  const [before] = (await mcp.call('view_cart')).items
+  const result = await say('swap the paneer for something less spicy')
+  assert.equal(result.outcome, 'preview')
+  const { items } = await mcp.call('view_cart')
+  assert.equal(items.length, 1)
+  assert.ok(items[0].spice_level < before.spice_level)
+  assert.equal(items[0].quantity, before.quantity)
+})
+
+test('an unlabelled onion request is explained before any dish is added', async (t) => {
+  const { mcp, say } = await chatUser(t)
+  const result = await say('paneer without onion')
+  assert.match(result.text, /(?:can’t|cannot|don’t|doesn’t).*onion/i)
+  assert.ok(!result.calls.includes('add_to_cart'))
+  assert.deepEqual((await mcp.call('view_cart')).items, [])
+})
+
+test('a different unlabelled ingredient is not silently ignored', async (t) => {
+  const { mcp, say } = await chatUser(t)
+  const result = await say('dosa without tomato under ₹300')
+  assert.match(result.text, /(?:can’t|cannot|don’t|doesn’t).*tomato/i)
+  assert.ok(!result.calls.includes('add_to_cart'))
+  assert.deepEqual((await mcp.call('view_cart')).items, [])
+})

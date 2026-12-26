@@ -16,9 +16,12 @@ function rules(filters) {
 
 export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy }) {
   let usage = emptyUsage
+  let note = ''
+  const recentOrderId = state.recentOrderId
+  state.recentOrderId = undefined
   function say(text, outcome) {
     if (state.pending) state.pending.prompted = outcome === 'preview' || outcome === 'reconfirm'
-    return { text, outcome, usage }
+    return { text: text + note, outcome, usage }
   }
   async function call(name, args = {}) {
     emit('tool', { name, phase: 'running' })
@@ -34,7 +37,12 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         const { confirmation_id, ...cart } = result
         emit('cart', cart)
       }
-      if (result.order_id) emit('order', result)
+      if (result.order_id) {
+        if (['place_order', 'track_order'].includes(name) && !['CANCELLED', 'DELIVERED'].includes(result.status)) {
+          state.recentOrderId = result.order_id
+        }
+        emit('order', result)
+      }
       return result
     } catch (error) {
       emit('tool', { name, phase: 'failed', summary: error instanceof AppError ? error.message : 'Tool unavailable' })
@@ -45,6 +53,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
   const text = message.trim()
   const reply = readReply(text)
   const billWasShown = state.pending?.prompted
+  const hadBill = Boolean(state.pending)
   if (state.pending) state.pending.prompted = false
   const offer = state.offer
   state.offer = undefined
@@ -81,7 +90,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       return say('Your cart is still here. Tell me what you’d like to change.', 'declined')
     }
     const pendingAction = allergy.pending ? parseIntent(text, { hasCart: false }) : undefined
-    const recoveryAction = pendingAction && ['cart', 'remove', 'track', 'cancel'].includes(pendingAction.action)
+    const recoveryAction = pendingAction && ['cart', 'remove', 'track', 'cancel', 'cancel_reference', 'empty_cart'].includes(pendingAction.action)
       ? pendingAction : undefined
     const declared = readAllergenNotice(text, allergy.pending && !recoveryAction)
     const diet = readDiet(text)
@@ -139,11 +148,29 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         usage = { ...emptyUsage, cost: null, engine: 'local_fallback' }
       }
     }
+    if (plan.required) return say(plan.question, 'clarify')
+    if (plan.vegan) note = ' I can’t check for honey from the menu labels.'
     if (plan.action === 'clarify') {
       return state.pending ? remindBill(cart) : say(plan.question ?? 'What dish or cuisine would you like?', 'clarify')
     }
     if (plan.action === 'cart') {
       return say(cart.items.length ? `Your cart has ${describeItems(cart)} for ${money(cart.total)}.` : 'Your cart is empty.', 'cart')
+    }
+    if (plan.action === 'cancel_reference') {
+      if (hadBill || offer) {
+        state.pending = undefined
+        return say('I dropped the bill. Your cart is still here.', 'declined')
+      }
+      if (!recentOrderId) return say('Which order would you like to cancel?', 'clarify')
+      plan = { action: 'cancel', target: recentOrderId }
+    }
+    if (plan.action === 'empty_cart') {
+      let current = cart
+      for (const line of cart.items) current = await call('add_to_cart', { dish_id: line.id, quantity: 0, mode: 'set' })
+      state.lastFilters = undefined
+      return say(current.items.length
+        ? 'I removed your previous items. Something was added to your cart while I was clearing it.'
+        : 'Your cart is empty.', 'cart')
     }
     if (plan.action === 'track' || plan.action === 'cancel') {
       const order = await call(plan.action === 'track' ? 'track_order' : 'cancel_order', { order_id: plan.target })
@@ -186,11 +213,19 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         const swaps = { ...rules(prior), ...filters, quantity: line.quantity,
           max_total: filters.max_total ?? prior.max_total ?? user.budget }
         if (filters.max_spice) swaps.max_spice = Math.min(filters.max_spice, line.spice_level - 1)
-        if (swaps.max_spice === 0) return say('That dish already has the lowest spice level. What would you like instead?', 'clarify')
+        if (swaps.max_spice !== undefined && swaps.max_spice < 1) {
+          return say('That dish already has the lowest spice level. What would you like instead?', 'clarify')
+        }
+        if (plan.spicier) {
+          swaps.min_spice = line.spice_level + 1
+          if (swaps.min_spice > 5) return say('That dish already has the highest spice level.', 'no_match')
+        }
         const available = await call('search_restaurants', swaps)
         const replacement = available.restaurants.flatMap((r) => r.dishes).find((dish) => dish.id !== line.id)
-        if (!replacement) return say('I couldn’t find a matching replacement. What would you like to change about the request?', 'no_match')
-        await call('add_to_cart', { ...cartRules(filters), dish_id: replacement.id, replace_dish_id: line.id,
+        if (!replacement) return say(plan.spicier
+          ? 'I couldn’t find a spicier dish within your limits, so I kept the cart as it was.'
+          : 'I couldn’t find a matching replacement. What would you like to change about the request?', 'no_match')
+        await call('add_to_cart', { ...cartRules(swaps), dish_id: replacement.id, replace_dish_id: line.id,
           quantity: line.quantity, mode: 'add' })
       }
       state.lastFilters = { ...prior, ...filters }

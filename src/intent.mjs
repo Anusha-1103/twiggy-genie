@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { dishes, restaurants, normalize } from './catalog.mjs'
+import { allergenKeys, dishes, hasAllergenTag, restaurants, normalize, stricterDiet } from './catalog.mjs'
 import { readAllergens, readBudget, readDiet, readMaxMinutes } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
@@ -14,23 +14,48 @@ const restaurantNames = restaurants.map((r) => normalize(r.name)).sort((a, b) =>
 const portions = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ek: 1, do: 2, teen: 3 }
 const quantityOf = (value) => value && (portions[value] ?? Number(value))
 const dishesIn = (text) => dishNames.find((name) => text.includes(name)) ??
-  text.match(/\b(chicken biryani|paneer biryani|prawn curry|egg fried rice|biryani|dosa|paneer|noodles|pizza|salad|vada pav)\b/)?.[0]
+  text.match(/\b(chicken biryani|paneer biryani|prawn curry|egg fried rice|biryani|dosas?|paneer|noodles|pizza|salad|vada pav)\b/)?.[0]
+    ?.replace(/^dosas$/, 'dosa')
+
+function unlabelledIngredient(text) {
+  const omitted = text.split(/\b(?:without|hold the|skip)\s+/).slice(1)
+    .flatMap((part) => part.split(/[.,!?;]|\s+(?:under|within|below|in|please)\b/)[0].split(/\s+(?:and|or)\s+|&/))
+    .map((part) => part.trim().replace(/^any\s+/, ''))
+  return omitted.find((part) => /^[a-z]+(?: [a-z]+){0,2}$/.test(part) && !allergenKeys(part).every(hasAllergenTag)) ??
+    text.match(/\bno\s+(onions?|garlic|honey)\b/)?.[1]
+}
 
 export function parseIntent(message, context) {
   const text = normalize(message)
   const filters = {}
+  if (/^(?:please )?cancel (?:it|that)(?: please)?[.!]*$/.test(text)) return { action: 'cancel_reference' }
+  if (/^(?:please )?(?:empty|clear) (?:my |the )?cart(?: please)?[.!]*$/.test(text)) return { action: 'empty_cart' }
+
+  const unlabelled = unlabelledIngredient(text)
+  if (unlabelled) {
+    return { action: 'clarify', required: true, question: `The menu doesn’t say whether dishes contain ${unlabelled}, so I can’t verify that request.` }
+  }
+  if (/\b(?:order|get me|add|give me|i want)\b/.test(text)) {
+    const mentioned = text.split(/\s+(?:and|plus)\s+/)
+      .filter((part) => !/^(?:no|without|avoid)\b/.test(part)).map(dishesIn).filter(Boolean)
+    if (mentioned.length > 1) {
+      return { action: 'clarify', required: true, question: `I heard ${mentioned.join(' and ')}. Which dish should I add first?` }
+    }
+  }
   let quantity = quantityOf(text.match(/\b(?:make it|for|quantity(?: to)?|x) (\d+|one|two|three|four|five|six|ek|do|teen)\b/)?.[1]) ??
-    quantityOf(text.match(/\b(?:order|get me|add|give me)\s*(\d+|one|two|three|four|five|six)\s+[a-z]/)?.[1]) ?? 1
+    quantityOf(text.match(/\b(?:order|get me|add|give me|i want)\s+(\d+|one|two|three|four|five|six)\s+[a-z]/)?.[1]) ?? 1
   quantity = Math.max(1, Math.min(30, quantity))
   const maxTotal = readBudget(message)
   const eta = readMaxMinutes(message)
   if (maxTotal !== undefined) filters.max_total = maxTotal
   if (eta !== undefined) filters.max_eta = eta
   const exclusions = readAllergens(message).known
+  const vegan = /\bvegan\b/.test(text) && !/\b(?:not|non) vegan\b/.test(text)
+  if (vegan) exclusions.push('dairy', 'egg')
   if (exclusions.length) filters.allergens = exclusions
-  const diet = readDiet(message)
+  const diet = stricterDiet(readDiet(message), vegan ? 'veg' : undefined)
   if (diet) filters.diet = diet
-  if (/less spicy|mild|not spicy/.test(text)) filters.max_spice = 2
+  if (/\b(?:less spicy|mild|not (?:too )?spicy|non spicy)\b|\b(?:don['’]t|do not) want (?:[a-z]+ ){0,2}spicy\b/.test(text)) filters.max_spice = 2
   else if (/\b(spicy|teekha|tikha)\b/.test(text)) filters.min_spice = 4
   if (/\blight\b/.test(text)) filters.light = true
   const cuisine = text.match(/\b(south indian|north indian|chinese|street food|desserts?|healthy|seafood)\b/)?.[0]
@@ -46,26 +71,29 @@ export function parseIntent(message, context) {
   }
   if (/\b(?:show|view|open|what is in|what.s in|check)\b.*\bcart\b/.test(text)) return { action: 'cart' }
   if (/^remove\b/.test(text)) return { action: 'remove', target: text.replace(/^remove (?:the )?/, '').replace(/ from (?:my |the )?cart$/, '') }
-  if (/\b(swap|replace|less spicy)\b/.test(text) && (context.hasCart || /swap|replace/.test(text))) {
+  const spicier = /\b(spicier|more spicy)\b/.test(text) && !/\b(?:don['’]t|do not|not)\b/.test(text)
+  if ((spicier || /\b(swap|replace|less spicy)\b/.test(text)) && (context.hasCart || /swap|replace/.test(text))) {
     const target = text.match(/(?:swap|replace) (?:the )?(.+?) (?:for|with) /)?.[1]
     const replacement = text.match(/(?:for|with) (.+)$/)?.[1]
     if (replacement && dishesIn(replacement)) filters.query = dishesIn(replacement)
-    return { action: 'swap', filters, target: /^(?:it|that|this)$/.test(target ?? '') ? undefined : target }
+    return { action: 'swap', filters, spicier, vegan, target: /^(?:it|that|this)$/.test(target ?? '') ? undefined : target }
   }
-  if (/\bmake (?:it|that)\b|\bchange (?:the )?quantity\b/.test(text)) {
+  if (/\bmake it\b|\bchange (?:the )?quantity\b/.test(text)) {
     return { action: 'quantity', filters, quantity, target: dishesIn(text) }
   }
   const query = dishesIn(text)
   if (query) filters.query = query
   if (Object.keys(filters).length || /\b(lunch|dinner|breakfast|snack)\b/.test(text)) {
-    return { action: 'find', filters, quantity }
+    return { action: 'find', filters, quantity, vegan }
   }
   return { action: 'clarify', question: 'What dish or cuisine are you in the mood for?' }
 }
 
 export async function planIntent(message, context, config) {
   const local = parseIntent(message, context)
-  if (!config?.key) return { plan: local, usage: { input: 0, output: 0, cost: 0, engine: 'local' } }
+  if (!config?.key || local.required || ['cancel_reference', 'empty_cart'].includes(local.action)) {
+    return { plan: local, usage: { input: 0, output: 0, cost: 0, engine: 'local' } }
+  }
   const response = await fetch(`${config.url.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST', headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(12000),
