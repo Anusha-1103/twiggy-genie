@@ -30,6 +30,10 @@ export async function openStore(path = process.env.DB_PATH || 'storage/twiggy.sq
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS chat_rules (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      rules TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS confirmations (
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE REFERENCES users(id),
       version INTEGER NOT NULL, expires INTEGER NOT NULL, stage INTEGER NOT NULL
@@ -53,6 +57,20 @@ export function transaction(db, action) {
     db.exec('ROLLBACK')
     throw error
   }
+}
+
+export function readChatRules(db, userId) {
+  const row = db.prepare('SELECT rules FROM chat_rules WHERE user_id = ?').get(userId)
+  return row ? JSON.parse(row.rules) : { allergens: [] }
+}
+
+export function saveChatRules(db, userId, rules) {
+  db.prepare(`INSERT INTO chat_rules (user_id, rules) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET rules = excluded.rules`).run(userId, JSON.stringify(rules))
+}
+
+export function clearChatRules(db, userId) {
+  db.prepare('DELETE FROM chat_rules WHERE user_id = ?').run(userId)
 }
 
 function issueSession(db, id) {

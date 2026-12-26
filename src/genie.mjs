@@ -1,6 +1,7 @@
 import { AppError } from './store.mjs'
-import { normalize } from './catalog.mjs'
+import { allergenKeys, normalize, stricterDiet } from './catalog.mjs'
 import { parseIntent, planIntent } from './intent.mjs'
+import { readAllergenNotice, readDiet } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
 const approved = /^(?:yes(?:,? (?:please|place (?:it|the order)))?|confirm(?: order)?|place the order|haan|han|हाँ|ji haan)[.! ]*$/i
@@ -15,7 +16,7 @@ function rules(filters) {
   return { diet, allergens, max_total, max_eta }
 }
 
-export async function runTurn({ message, user, state, client, emit, planner }) {
+export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy }) {
   let usage = emptyUsage
   const say = (text, outcome) => ({ text, outcome, usage })
   async function call(name, args = {}) {
@@ -41,8 +42,17 @@ export async function runTurn({ message, user, state, client, emit, planner }) {
   const offer = state.offer
   state.pending = undefined
   state.offer = undefined
+  let chatRules = allergy
+  function cartRules(filters) {
+    const { allergens, diet, ...limits } = rules(filters)
+    // Commerce reads the saved chat rules for every tool call. Keep chat
+    // declarations out of the separate, explicit cart constraints.
+    const additional = allergens?.flatMap(allergenKeys).filter((key) => !chatRules.allergens.includes(key))
+    const extraDiet = stricterDiet(chatRules.diet, diet) === chatRules.diet ? undefined : diet
+    return { ...limits, allergens: additional?.length ? additional : undefined, diet: extraDiet }
+  }
   async function preview(filters = {}) {
-    const result = await call('preview_order', rules(filters))
+    const result = await call('preview_order', cartRules(filters))
     state.pending = { id: result.confirmation_id, stage: 1 }
     const label = `${describeItems(result)} for ${money(result.total)}, arriving in about ${result.eta_minutes} minutes.`
     const warning = result.requires_second_confirmation
@@ -52,6 +62,20 @@ export async function runTurn({ message, user, state, client, emit, planner }) {
   }
 
   try {
+    const pendingAction = allergy.pending ? parseIntent(text, { hasCart: false }) : undefined
+    const recoveryAction = pendingAction && ['cart', 'remove', 'track', 'cancel'].includes(pendingAction.action)
+      ? pendingAction : undefined
+    const declared = readAllergenNotice(text, allergy.pending && !recoveryAction)
+    const diet = readDiet(text)
+    const waiting = declared.unclear || declared.unknown.length > 0
+    if (waiting || declared.known.length || diet) {
+      chatRules = rememberAllergy({ allergens: declared.known, diet }, waiting || Boolean(recoveryAction && allergy.pending && !declared.known.length))
+    }
+    if (waiting && !recoveryAction) {
+      return say(declared.unknown.length
+        ? `The menu’s allergen labels don’t cover ${declared.unknown.join(', ')}. I’ll pause food suggestions and checkout. Which allergens should I check?`
+        : 'Which allergens should I avoid? You can list them separated by commas.', 'clarify')
+    }
     if (approved.test(text)) {
       if (!pending && offer) {
         const cart = await call('view_cart')
@@ -75,14 +99,16 @@ export async function runTurn({ message, user, state, client, emit, planner }) {
 
     const cart = await call('view_cart')
     const context = { hasCart: cart.items.length > 0 }
-    let plan
-    try {
-      const planned = await planIntent(text, context, planner)
-      plan = planned.plan
-      usage = planned.usage
-    } catch {
-      plan = parseIntent(text, context)
-      usage = { ...emptyUsage, cost: null, engine: 'local_fallback' }
+    let plan = recoveryAction
+    if (!plan) {
+      try {
+        const planned = await planIntent(text, context, planner)
+        plan = planned.plan
+        usage = planned.usage
+      } catch {
+        plan = parseIntent(text, context)
+        usage = { ...emptyUsage, cost: null, engine: 'local_fallback' }
+      }
     }
     if (plan.action === 'clarify') return say(plan.question ?? 'What dish or cuisine would you like?', 'clarify')
     if (plan.action === 'cart') {
@@ -96,12 +122,18 @@ export async function runTurn({ message, user, state, client, emit, planner }) {
       const matches = cart.items.filter((line) => normalize(line.name).includes(normalize(plan.target ?? '')))
       if (matches.length !== 1) return say('Which dish should I remove from your cart?', 'clarify')
       const result = await call('add_to_cart', { dish_id: matches[0].id, quantity: 0, mode: 'set' })
+      if (result.items.length && recoveryAction) return say('I removed that dish. Which allergens should I check before we review your cart?', 'clarify')
       if (result.items.length) return await preview()
       state.lastFilters = undefined
       return say('I removed that dish. Your cart is empty.', 'cart')
     }
 
     const filters = plan.filters ?? {}
+    if (plan.action === 'find' && declared.known.length && !filters.diet && !cart.items.length &&
+      !filters.cuisine && !filters.query && !filters.restaurant && filters.max_total === undefined &&
+      !/\b(lunch|dinner|breakfast|snack|something)\b/i.test(text)) {
+      return say(`I’ll avoid ${declared.known.join(', ')}. What dish or cuisine are you in the mood for?`, 'clarify')
+    }
     const prior = state.lastFilters ?? {}
     if (plan.action === 'quantity' || plan.action === 'swap') {
       const lines = cart.items.filter((line) => !plan.target || normalize(line.name).includes(normalize(plan.target)))
@@ -112,7 +144,7 @@ export async function runTurn({ message, user, state, client, emit, planner }) {
         if (line.price * plan.quantity > 2000 && !filters.max_total && !prior.max_total) {
           filters.review_large_order = true
         }
-        await call('add_to_cart', { ...rules(filters), review_large_order: filters.review_large_order,
+        await call('add_to_cart', { ...cartRules(filters), review_large_order: filters.review_large_order,
           dish_id: line.id, quantity: plan.quantity, mode: 'set' })
       } else {
         const swaps = { ...rules(prior), ...filters, quantity: line.quantity,
@@ -122,7 +154,7 @@ export async function runTurn({ message, user, state, client, emit, planner }) {
         const available = await call('search_restaurants', swaps)
         const replacement = available.restaurants.flatMap((r) => r.dishes).find((dish) => dish.id !== line.id)
         if (!replacement) return say('I couldn’t find a matching replacement. What would you like to change about the request?', 'no_match')
-        await call('add_to_cart', { ...rules(filters), dish_id: replacement.id, replace_dish_id: line.id,
+        await call('add_to_cart', { ...cartRules(filters), dish_id: replacement.id, replace_dish_id: line.id,
           quantity: line.quantity, mode: 'add' })
       }
       state.lastFilters = { ...prior, ...filters }
@@ -146,14 +178,14 @@ export async function runTurn({ message, user, state, client, emit, planner }) {
         const alternatives = await call('search_restaurants', { ...request, query: undefined, cuisine: undefined })
         const option = alternatives.restaurants[0]?.dishes[0]
         if (option) {
-          state.offer = { version: cart.version, input: { ...rules(filters), dish_id: option.id, quantity }, filters: { ...prior, ...filters } }
+          state.offer = { version: cart.version, input: { ...cartRules(filters), dish_id: option.id, quantity }, filters: { ...prior, ...filters } }
           return say(`I couldn’t find a match within your restrictions. Would you like ${quantity} × ${option.name} for ${money(option.price * quantity)} instead?`, 'alternative')
         }
       }
       if (filters.restaurant) return say('I couldn’t find an open match from that restaurant. Which other restaurant or cuisine would you like?', 'clarify')
       return say('I couldn’t find a dish that fits those limits. Which preference would you like to adjust?', 'no_match')
     }
-    await call('add_to_cart', { ...rules(filters), dish_id: dish.id, quantity, review_large_order: large })
+    await call('add_to_cart', { ...cartRules(filters), dish_id: dish.id, quantity, review_large_order: large })
     state.lastFilters = { ...prior, ...filters }
     return await preview()
   } catch (error) {

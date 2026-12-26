@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { dishes, restaurants, normalize } from './catalog.mjs'
+import { readAllergens, readDiet } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
 const filter = definitions.search_restaurants.input.partial()
@@ -12,9 +13,6 @@ const dishNames = [...new Set(dishes.map((dish) => normalize(dish.name.split(' (
 const restaurantNames = restaurants.map((r) => normalize(r.name)).sort((a, b) => b.length - a.length)
 const portions = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ek: 1, do: 2, teen: 3 }
 const quantityOf = (value) => value && (portions[value] ?? Number(value))
-const allergenWords = 'tree nuts?|groundnuts?|peanuts?|nuts|shellfish|prawns?|shrimp|eggs?|dairy|milk|soy[a]?|gluten|wheat|sesame|mustard|fish|cashews?|almonds?'
-const allergenPattern = new RegExp(`\\b(?:no |without |allergic to |avoid )((?:${allergenWords})\\b(?:\\s*(?:,|and|or)\\s*(?:${allergenWords})\\b)*)|\\b(${allergenWords})[- ]free\\b`, 'gi')
-const allergenToken = new RegExp(`\\b(${allergenWords})\\b`, 'gi')
 const dishesIn = (text) => dishNames.find((name) => text.includes(name)) ??
   text.match(/\b(chicken biryani|paneer biryani|prawn curry|egg fried rice|biryani|dosa|paneer|noodles|pizza|salad|vada pav)\b/)?.[0]
 
@@ -28,12 +26,10 @@ export function parseIntent(message, context) {
   const eta = text.match(/\b(\d+)\s*(?:minutes?|mins?)\b/)
   if (maxTotal) filters.max_total = Number(maxTotal[1].replaceAll(',', ''))
   if (eta) filters.max_eta = Number(eta[1])
-  const exclusions = Array.from(text.matchAll(allergenPattern))
-    .flatMap((match) => Array.from((match[1] ?? match[2]).matchAll(allergenToken), (token) => token[1]))
+  const exclusions = readAllergens(message).known
   if (exclusions.length) filters.allergens = exclusions
-  if (/\bjain\b/.test(text)) filters.diet = 'jain'
-  else if (/\beggetarian\b/.test(text)) filters.diet = 'eggetarian'
-  else if (/\b(vegetarian|veg)\b/.test(text) && !/\bnon ?veg(?:etarian)?\b/.test(text)) filters.diet = 'veg'
+  const diet = readDiet(message)
+  if (diet) filters.diet = diet
   if (/less spicy|mild|not spicy/.test(text)) filters.max_spice = 2
   else if (/\b(spicy|teekha|tikha)\b/.test(text)) filters.min_spice = 4
   if (/\blight\b/.test(text)) filters.light = true

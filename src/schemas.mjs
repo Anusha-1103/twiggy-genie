@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { cities } from './catalog.mjs'
+import { cities, cleanProfileAllergens } from './catalog.mjs'
 
 export const diet = z.enum(['veg', 'jain', 'eggetarian', 'nonveg'])
 export const allergens = z.array(z.string().trim().min(1).max(50)).max(25)
@@ -7,7 +7,7 @@ const money = z.number().positive().max(100000)
 const rating = z.number().min(0).max(5)
 const coordinates = z.tuple([z.number().min(-90).max(90), z.number().min(-180).max(180)])
 export const profile = z.object({
-  diet, allergens, city: z.enum(Object.keys(cities)), budget: money.default(500),
+  diet, allergens: allergens.transform(cleanProfileAllergens), city: z.enum(Object.keys(cities)), budget: money.default(500),
   address: z.string().trim().min(4).max(300).optional(), coordinates: coordinates.optional(),
 })
 export const credentials = z.object({

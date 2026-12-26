@@ -74,6 +74,7 @@ export async function startServer(options = {}) {
   app.post('/api/auth/login', authLimit, async (req, res) => res.json(await login(db, credentials.parse(req.body))))
   app.post('/api/auth/logout', auth, (req, res) => {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(digest(req.bearer))
+    commerce.clearChat(req.userId)
     states.delete(req.userId)
     res.status(204).end()
   })
@@ -105,7 +106,9 @@ export async function startServer(options = {}) {
       const state = states.get(userId) ?? {}
       state.updated = Date.now()
       states.set(userId, state)
-      const turn = await runTurn({ message, user: commerce.profile(userId), state, client, emit, planner })
+      const turn = await runTurn({ message, user: commerce.profile(userId), state, client, emit, planner,
+        allergy: commerce.cartAllergy(userId),
+        rememberAllergy: (rules, pending) => commerce.rememberCartAllergy(userId, rules, pending) })
       for (const segment of turn.text.match(/\S+\s*/g) ?? []) emit('delta', { text: segment })
       emit('done', { outcome: turn.outcome, usage: turn.usage })
     } catch (error) {
@@ -120,6 +123,7 @@ export async function startServer(options = {}) {
 
   app.delete('/api/chat', auth, (req, res) => {
     if (active.has(req.userId)) throw new AppError('CHAT_BUSY', 'Wait for Genie to finish the previous message.', 409)
+    commerce.clearChat(req.userId)
     states.delete(req.userId)
     res.status(204).end()
   })

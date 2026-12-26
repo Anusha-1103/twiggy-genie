@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { dishes, restaurants, restaurantById, dishById, safeDish, deliveryEta, normalize } from './catalog.mjs'
-import { AppError, digest, opaque, transaction } from './store.mjs'
+import { allergenKeys, dishes, restaurants, restaurantById, dishById, safeDish, deliveryEta, normalize, stricterDiet } from './catalog.mjs'
+import { AppError, clearChatRules, digest, opaque, readChatRules, saveChatRules, transaction } from './store.mjs'
 
 const statuses = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED']
 const matches = (name, query) => !query || normalize(query).split(' ').every((word) => normalize(name).includes(word))
@@ -15,7 +15,11 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
   function getUser(id) {
     const row = db.prepare('SELECT profile, cart FROM users WHERE id = ?').get(id)
     if (!row) throw new AppError('UNAUTHORIZED', 'Sign in to continue.', 401)
-    return { profile: JSON.parse(row.profile), cart: JSON.parse(row.cart) }
+    const account = JSON.parse(row.profile)
+    const chat = readChatRules(db, id)
+    const profile = { ...account, diet: stricterDiet(account.diet, chat.diet),
+      allergens: [...account.allergens, ...chat.allergens] }
+    return { account, profile, chat, cart: JSON.parse(row.cart) }
   }
 
   function getRestaurant(id) {
@@ -52,6 +56,9 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
 
   function checkCart(profile, cart) {
     const summary = view(profile, cart)
+    if (summary.items.length && cart.constraints.allergy_pending) {
+      throw new AppError('ALLERGY_UNCONFIRMED', 'Which allergens should I avoid before reviewing your cart?')
+    }
     for (const dish of summary.items) {
       const restaurant = getRestaurant(dish.restaurant_id)
       openRestaurant(restaurant)
@@ -74,10 +81,7 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
   function mergeConstraints(previous, input) {
     const next = { ...previous }
     if (input.allergens) next.allergens = [...new Set([...(previous.allergens ?? []), ...input.allergens])]
-    if (input.diet) {
-      const rank = ['nonveg', 'eggetarian', 'veg', 'jain']
-      next.diet = rank[Math.max(rank.indexOf(input.diet), rank.indexOf(next.diet))]
-    }
+    if (input.diet) next.diet = stricterDiet(input.diet, next.diet)
     for (const key of ['max_total', 'max_eta', 'review_large_order']) {
       if (input[key] !== undefined) next[key] = input[key]
     }
@@ -109,21 +113,52 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
   }
 
   return {
-    profile: (id) => getUser(id).profile,
+    profile: (id) => getUser(id).account,
+    cartAllergy(id) {
+      const { cart, chat } = getUser(id)
+      return { ...chat, pending: Boolean(cart.constraints.allergy_pending) }
+    },
+    rememberCartAllergy(id, { allergens, diet }, pending) {
+      return transaction(db, () => {
+        const { cart, chat } = getUser(id)
+        const rules = { allergens: [...new Set([...chat.allergens, ...allergens].flatMap(allergenKeys))],
+          diet: stricterDiet(chat.diet, diet) }
+        const changed = rules.diet !== chat.diet || rules.allergens.length !== chat.allergens.length
+        if (changed) saveChatRules(db, id, rules)
+        if (changed || pending !== Boolean(cart.constraints.allergy_pending)) {
+          saveCart(id, { ...cart, constraints: { ...cart.constraints, allergy_pending: pending }, version: cart.version + 1 })
+        }
+        return rules
+      })
+    },
+    clearChat(id) {
+      transaction(db, () => {
+        const { cart, chat } = getUser(id)
+        clearChatRules(db, id)
+        if (chat.allergens.length || chat.diet || cart.constraints.allergy_pending) {
+          const { allergy_pending, ...constraints } = cart.constraints
+          saveCart(id, { ...cart, constraints, version: cart.version + 1 })
+        }
+      })
+    },
     search_restaurants(id, input) {
-      const { profile } = getUser(id)
+      const { profile, cart } = getUser(id)
+      if (cart.constraints.allergy_pending) return { restaurants: [] }
+      const allergens = [...(cart.constraints.allergens ?? []), ...(input.allergens ?? [])]
       const results = restaurants.filter((r) => r.city === profile.city && r.is_open &&
         matches(r.name, input.restaurant) && matches(r.cuisine, input.cuisine) && r.rating >= (input.min_rating ?? 0))
         .map((r) => ({ ...publicRestaurant(r), dishes: getMatches(r, profile,
-          { ...input, diet: input.diet === 'jain' ? 'jain' : input.veg ? 'veg' : input.diet }).slice(0, 5) }))
+          { ...input, allergens, diet: input.diet === 'jain' ? 'jain' : input.veg ? 'veg' : input.diet }).slice(0, 5) }))
         .filter((r) => r.dishes.length)
         .sort((a, b) => relativeRating(a.dishes[0], b.dishes[0]) || b.rating - a.rating)
       return { restaurants: results.slice(0, input.limit) }
     },
     get_menu(id, input) {
-      const { profile } = getUser(id)
+      const { profile, cart } = getUser(id)
       const restaurant = getRestaurant(input.restaurant_id)
-      return { restaurant: publicRestaurant(restaurant), dishes: getMatches(restaurant, profile, input) }
+      if (cart.constraints.allergy_pending) return { restaurant: publicRestaurant(restaurant), dishes: [] }
+      const allergens = [...(cart.constraints.allergens ?? []), ...(input.allergens ?? [])]
+      return { restaurant: publicRestaurant(restaurant), dishes: getMatches(restaurant, profile, { ...input, allergens }) }
     },
     view_cart(id) {
       const { profile, cart } = getUser(id)
@@ -144,8 +179,10 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
         const next = { items: items.filter((item) => item.dish_id !== input.dish_id),
           constraints: mergeConstraints(cart.constraints, input), version: cart.version + 1 }
         if (quantity) next.items.push({ dish_id: input.dish_id, quantity })
-        if (!next.items.length) next.constraints = {}
-        const result = checkCart(profile, next)
+        if (!next.items.length) {
+          next.constraints = { allergens: next.constraints.allergens, allergy_pending: next.constraints.allergy_pending }
+        }
+        const result = quantity === 0 && !input.replace_dish_id ? view(profile, next) : checkCart(profile, next)
         saveCart(id, next)
         return result
       })

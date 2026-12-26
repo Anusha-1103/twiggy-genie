@@ -1,0 +1,65 @@
+import { allergenKeys, hasAllergenTag, normalize } from './catalog.mjs'
+
+const allergyMarker = /\b(?:allergic|allerg(?:y|ies)|intoleran(?:t|ce))\b/
+const requestBoundary = /[.!?;]|\s+but\s+|\s+and\s+(?=(?:i|we)\b)|\s+(?:(?:and|but|so)\s+)?(?:i\s+(?:want|would like|need)|i['’]d like|(?:can|could|may)\s+(?:i|you)\s+(?:have|get|find|show|order)\b|(?:please\s+)?(?:find|show|search|order|add|recommend|get me)\b)/
+const ingredient = /^[a-z]+(?:\s+[a-z]+){0,2}$/
+const namesIn = (text) => text.split(/,|&|\band\b|\bor\b/)
+  .map((name) => name.trim().replace(/\s+(?:please|for me|also)$/i, '')).filter(Boolean)
+
+export function readAllergenNotice(message, awaiting = false) {
+  const text = normalize(message)
+  const known = new Set()
+  const unknown = new Set()
+  const clauses = text.split(requestBoundary).filter((clause) => clause.trim())
+  let unclear = false
+
+  for (const clause of clauses) {
+    if (/\b(?:not allergic|no known allergies|have no allergies|don't have any allergies)\b/.test(clause)) continue
+    const named = clause.match(/\b(?:mujhe\s+)?([a-z ,]+?)\s+se\s+allergy\s+hai\b/)?.[1] ??
+      clause.match(/\b(?:allerg(?:ic|y|ies)|intoleran(?:t|ce))\s+to\s+(.+)/)?.[1] ??
+      clause.match(/\b(?:have|has|got|with)\s+(?:(?:a|an|severe)\s+)*(.+?)\s+(?:allerg(?:y|ies)|intolerance)\b/)?.[1] ??
+      clause.match(/^\s*([a-z ,]+?)\s+(?:allerg(?:y|ies)|intoleran(?:t|ce))\b/)?.[1] ??
+      clause.match(/\b([a-z ,]+?)\s+nahi\s+chalega\b/)?.[1] ??
+      clause.match(/\b(?:can['’]t|cannot|can not)\s+(?:eat|have)\s+(.+)/)?.[1]
+    if (!named && allergyMarker.test(clause)) unclear = true
+
+    const excluded = clause.match(/\b(?:no|without|avoid)\s+(.+)/)?.[1]
+    const free = clause.match(/\b(peanuts?|tree nuts?|nuts?|dairy|milk|doodh|lactose|eggs?|gluten|soy|fish|shellfish)\s+free\b/)?.[1]
+    const list = namesIn((named ?? excluded ?? free ?? '')
+      .split(/\s+(?:under|below|within|in)\s+(?:₹\s*|rs\.?\s*)?\d|\s+i(?:['’]m| am)\s+(?:vegetarian|veg|jain|nonveg|eggetarian)\b/)[0])
+    const hasKnown = list.some((name) => allergenKeys(name).some(hasAllergenTag))
+    if (!named && !hasKnown) continue
+    if (!list.length || (named && !list[0].match(ingredient))) unclear = true
+    for (const name of list) {
+      // A comma may introduce a separate diet statement in a meal request.
+      if (/^(?:i|we|i['’]m)\b/.test(name) && /\b(?:vegetarian|veg|jain|nonveg|eggetarian)\b/.test(name)) continue
+      if (!ingredient.test(name)) {
+        unclear = true
+        continue
+      }
+      for (const key of allergenKeys(name)) (hasAllergenTag(key) ? known : unknown).add(key)
+    }
+  }
+
+  if (awaiting && !known.size && !unknown.size && !unclear && clauses.length === 1 &&
+    !/\b(?:cart|budget|yes|no|menu|cuisine|dish|want|order)\b/.test(text)) {
+    const answers = namesIn(clauses[0].replace(/^(?:just|only)\s+/, ''))
+    if (answers.length && answers.every((name) => ingredient.test(name))) {
+      for (const key of answers.flatMap(allergenKeys)) (hasAllergenTag(key) ? known : unknown).add(key)
+    }
+  }
+  return { known: [...known], unknown: [...unknown], unclear: unclear || (awaiting && !known.size && !unknown.size) }
+}
+
+export function readAllergens(text) {
+  const { known, unknown } = readAllergenNotice(text)
+  return { known, unknown }
+}
+
+export function readDiet(message) {
+  const text = normalize(message)
+  if (/\bjain\b/.test(text)) return 'jain'
+  if (/\beggetarian\b/.test(text)) return 'eggetarian'
+  if (/\bnon ?veg(?:etarian)?\b/.test(text)) return 'nonveg'
+  if (/\b(vegetarian|veg)\b/.test(text)) return 'veg'
+}

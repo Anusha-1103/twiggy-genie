@@ -15,29 +15,42 @@ export const restaurants = read('restaurants').map(({ id, name, city, cuisine, l
   ({ id, name, city, cuisine, lat, lng, rating, is_open, price_band }))
 export const dishes = read('dishes')
 const taggedAllergens = new Set(dishes.flatMap((dish) => dish.allergens))
+taggedAllergens.add('fish')
 export const restaurantById = new Map(restaurants.map((item) => [item.id, item]))
 export const dishById = new Map(dishes.map((item) => [item.id, item]))
 
 export const normalize = (text) => text.toLowerCase().trim().replace(/[-_]/g, ' ').replace(/\s+/g, ' ')
 const aliases = {
   peanuts: 'peanut', groundnut: 'peanut', groundnuts: 'peanut', milk: 'dairy', lactose: 'dairy',
+  doodh: 'dairy',
   eggs: 'egg', prawns: 'shellfish', prawn: 'shellfish', shrimp: 'shellfish', soya: 'soy',
   'tree nuts': 'tree_nut', 'tree nut': 'tree_nut', 'tree_nut': 'tree_nut', cashew: 'tree_nut',
   cashews: 'tree_nut', almond: 'tree_nut', almonds: 'tree_nut', wheat: 'gluten', barley: 'gluten',
 }
-export const allergenKeys = (text) => normalize(text) === 'nuts'
-  ? ['peanut', 'tree_nut']
-  : [aliases[normalize(text)] ?? normalize(text)]
+export function allergenKeys(text) {
+  const key = normalize(text)
+  if (key === 'nut' || key === 'nuts') return ['peanut', 'tree_nut']
+  return [Object.hasOwn(aliases, key) ? aliases[key] : key]
+}
+
+export const hasAllergenTag = (allergen) => taggedAllergens.has(allergen)
+
+const absentAllergens = new Set(['none', 'no', 'nil', 'na', 'n/a', 'nothing'])
+export const cleanProfileAllergens = (values) => values.filter((value) => !absentAllergens.has(normalize(value)))
+
+const dietOrder = ['nonveg', 'eggetarian', 'veg', 'jain']
+export const stricterDiet = (a, b) => dietOrder[Math.max(dietOrder.indexOf(a), dietOrder.indexOf(b))]
 
 export function safeDish(dish, profile, extra = {}) {
   const diets = [profile.diet, extra.diet]
   if (diets.includes('jain') && (dish.veg_type !== 'veg' || !dish.jain_friendly)) return false
   if (diets.includes('veg') && dish.veg_type !== 'veg') return false
   if (diets.includes('eggetarian') && dish.veg_type === 'nonveg') return false
-  const exclusions = new Set([...profile.allergens, ...(extra.allergens ?? [])].flatMap(allergenKeys))
+  const exclusions = new Set([...cleanProfileAllergens(profile.allergens), ...(extra.allergens ?? [])].flatMap(allergenKeys))
   const ingredients = new Set(dish.allergens.flatMap(allergenKeys))
   if (dish.veg_type === 'egg' || /\begg\b/i.test(dish.name)) ingredients.add('egg')
   if (/\b(prawn|shrimp|crab|lobster)s?\b/i.test(dish.name)) ingredients.add('shellfish')
+  if (/\bfish\b/i.test(dish.name)) ingredients.add('fish')
   return [...exclusions].every((ingredient) => taggedAllergens.has(ingredient) && !ingredients.has(ingredient))
 }
 
