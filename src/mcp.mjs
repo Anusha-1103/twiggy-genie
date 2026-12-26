@@ -2,23 +2,29 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { definitions } from './schemas.mjs'
+import { z } from 'zod'
+import { definitions, mcpOutput } from './schemas.mjs'
 import { AppError } from './store.mjs'
 
 export function registerTools(commerce, userId) {
   const server = new McpServer({ name: 'twiggy-commerce', version: '1.0.0' })
   for (const [name, { input, output, description }] of Object.entries(definitions)) {
+    const resultSchema = mcpOutput(output)
     server.registerTool(name, {
-      description, inputSchema: input,
-      outputSchema: output,
+      description: `${description} Unsupported argument names are reported in ignored_arguments.`,
+      inputSchema: input.catchall(z.unknown()),
+      outputSchema: resultSchema,
       annotations: { readOnlyHint: ['search_restaurants', 'get_menu', 'view_cart', 'track_order'].includes(name) },
     }, async (args) => {
+      const ignored = Object.keys(args).filter((key) => !Object.hasOwn(input.shape, key))
+      const metadata = ignored.length ? { ignored_arguments: ignored } : {}
       try {
-        const data = output.parse(commerce[name](userId, input.parse(args)))
-        return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data }
+        const data = commerce[name](userId, input.parse(args))
+        const result = resultSchema.parse({ ...data, ...metadata })
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result }
       } catch (error) {
         if (!(error instanceof AppError)) throw error
-        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: error.code, message: error.message }) }] }
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: error.code, message: error.message, ...metadata }) }] }
       }
     })
   }
@@ -54,7 +60,7 @@ export async function connectMcp(url, token) {
         try { details = JSON.parse(result.content[0].text) } catch { details = {} }
         throw new AppError(details.code ?? 'TOOL_ERROR', details.message ?? 'The commerce tool rejected the request.')
       }
-      return definitions[name].output.parse(result.structuredContent)
+      return mcpOutput(definitions[name].output).parse(result.structuredContent)
     },
   }
 }

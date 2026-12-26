@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { allergenKeys, dishes, restaurants, restaurantById, dishById, safeDish, deliveryEta, normalize, stricterDiet } from './catalog.mjs'
 import { AppError, clearChatRules, digest, opaque, readChatRules, saveChatRules, transaction } from './store.mjs'
 
+const maxCartDishes = 20
+const allergenNotice = "Based on the menu's allergen labels. We can't check for traces from the kitchen."
 const statuses = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED']
 const money = (amount) => `₹${amount.toLocaleString('en-IN')}`
 const requiresSecondConfirmation = (total, budget) => total > 2000 || total > budget
@@ -53,7 +55,9 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
     })
     return { items, total: items.reduce((sum, item) => sum + Math.round(item.line_total * 100), 0) / 100,
       eta_minutes: items.length ? Math.max(...items.map((item) => item.eta_minutes)) : null,
-      version: cart.version, currency: 'INR' }
+      version: cart.version, currency: 'INR',
+      ...(items.length && (profile.allergens.length || cart.constraints.allergens?.length)
+        ? { allergen_notice: allergenNotice } : {}) }
   }
 
   function checkCart(profile, cart) {
@@ -182,6 +186,9 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
         const next = { items: items.filter((item) => item.dish_id !== input.dish_id),
           constraints: mergeConstraints(cart.constraints, input), version: cart.version + 1 }
         if (quantity) next.items.push({ dish_id: input.dish_id, quantity })
+        if (next.items.length > maxCartDishes && next.items.length > cart.items.length) {
+          throw new AppError('CART_LIMIT', `Your cart can hold up to ${maxCartDishes} different dishes. Remove a dish before adding another.`)
+        }
         if (!next.items.length) {
           next.constraints = { allergens: next.constraints.allergens, allergy_pending: next.constraints.allergy_pending }
         }
@@ -214,7 +221,8 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
         if (requiresSecondConfirmation(summary.total, profile.budget) && key.stage === 1) {
           const reason = summary.total > 2000 ? '₹2,000' : `your ${money(profile.budget)} default budget`
           return { status: 'RECONFIRMATION_REQUIRED', ...confirmation(id, cart.version, 2),
-            total: summary.total, message: `This total is above ${reason}. Ask the user for a second confirmation.` }
+            total: summary.total, allergen_notice: summary.allergen_notice,
+            message: `This total is above ${reason}. Ask the user for a second confirmation.` }
         }
         const orderId = randomUUID()
         db.prepare('INSERT INTO orders (id, user_id, created, snapshot) VALUES (?, ?, ?, ?)')

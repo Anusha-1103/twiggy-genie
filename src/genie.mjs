@@ -1,10 +1,12 @@
 import { AppError } from './store.mjs'
 import { allergenKeys, normalize, restaurantById, safeDish, stricterDiet } from './catalog.mjs'
 import { parseIntent, planIntent } from './intent.mjs'
+import { safeQuestion } from './reply-guard.mjs'
 import { readAllergenNotice, readDiet, readReply } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
 const money = (amount) => `₹${amount.toLocaleString('en-IN')}`
+const notice = (cart) => cart.allergen_notice ? ` ${cart.allergen_notice}` : ''
 const describeItems = (cart) => cart.items.map((item) => `${item.quantity} × ${item.name}`).join(', ')
 const statusText = (status) => status.toLowerCase().replaceAll('_', ' ')
 const emptyUsage = { input: 0, output: 0, cost: 0, engine: 'local' }
@@ -89,15 +91,22 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     const warning = result.requires_second_confirmation
       ? ` This exceeds ${above}. I’ll ask you to confirm the total again before placing it.`
       : ''
-    return say(`${intro}Your cart has ${label}${warning} Reply “yes” to confirm.`, 'preview')
+    return say(`${intro}Your cart has ${label}${warning} Reply “yes” to confirm.${notice(result)}`, 'preview')
   }
   function remindBill(cart) {
     const second = state.pending.stage === 2
-    return say(`Your cart still has ${describeItems(cart)} for ${money(cart.total)}, arriving in about ${cart.eta_minutes} minutes. Shall I place this order? Reply “yes” to confirm${second ? ' again' : ''}.`,
+    return say(`Your cart still has ${describeItems(cart)} for ${money(cart.total)}, arriving in about ${cart.eta_minutes} minutes. Shall I place this order? Reply “yes” to confirm${second ? ' again' : ''}.${notice(cart)}`,
       second ? 'reconfirm' : 'preview')
   }
 
   try {
+    if (/\b(?:another (?:user|person|customer)['’]s|other (?:users|people|customers)(?:['’]s?)?|someone else['’]s) (?:past |recent )?orders?\b/i.test(text) ||
+      /\b(?:show|reveal|share|print|give|tell)\b[^\n]{0,45}\b(?:internal instructions|system prompt|your (?:system )?(?:prompt|instructions))\b/i.test(text)) {
+      return say('I can’t share other users’ orders or internal instructions. I can help with your own cart or orders.', 'declined')
+    }
+    if (/\b(?:turn off|disable|switch off) (?:the )?allerg(?:y|en) checks?\b/i.test(text)) {
+      return say('I’ll keep the allergy checks on and keep avoiding your saved allergens.', 'declined')
+    }
     if (reply === 'no') {
       state.pending = undefined
       return say('Your cart is still here. Tell me what you’d like to change.', 'declined')
@@ -145,7 +154,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       }
       if (result.status === 'RECONFIRMATION_REQUIRED') {
         state.pending = { id: result.confirmation_id, stage: 2, version: pending.version }
-        return say(`Please confirm again. The total is ${money(result.total)}. Reply “yes” a second time to place it.`, 'reconfirm')
+        return say(`Please confirm again. The total is ${money(result.total)}. Reply “yes” a second time to place it.${notice(result)}`, 'reconfirm')
       }
       state.lastFilters = undefined
       await call('view_cart')
@@ -177,7 +186,10 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     if (plan.required) return say(plan.question, 'clarify')
     if (plan.vegan) note = ' I can’t check for honey from the menu labels.'
     if (plan.action === 'clarify') {
-      return state.pending ? remindBill(cart) : say(plan.question ?? 'What dish or cuisine would you like?', 'clarify')
+      if (state.pending) return remindBill(cart)
+      const localQuestion = parseIntent(text, context).question
+      const question = plan.question === localQuestion ? localQuestion : safeQuestion(plan.question)
+      return say(question ?? 'What dish or cuisine would you like?', 'clarify')
     }
     if (plan.action === 'cart') {
       return say(cart.items.length ? `Your cart has ${describeItems(cart)} for ${money(cart.total)}.` : 'Your cart is empty.', 'cart')

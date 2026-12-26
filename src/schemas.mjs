@@ -33,10 +33,16 @@ const restaurant = z.object({
   id, name: z.string(), city: z.string(), cuisine: z.string(), rating: z.number(),
   is_open: z.boolean(), price_band: z.number(),
 })
+// This metadata belongs to MCP replies, not to the REST or commerce payloads.
+export function mcpOutput(schema) {
+  return schema.extend({ ignored_arguments: z.array(z.string()).optional() })
+}
+
+const allergenNotice = z.string().optional()
 const line = resultDish.extend({ quantity: z.number().int(), line_total: z.number(), restaurant_name: z.string() })
 export const cart = z.object({
   items: z.array(line), total: z.number(), eta_minutes: z.number().nullable(),
-  version: z.number(), currency: z.literal('INR'),
+  version: z.number(), currency: z.literal('INR'), allergen_notice: allergenNotice,
 })
 const order = z.object({
   order_id: id, status: z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']),
@@ -78,7 +84,7 @@ export const definitions = {
     input: z.object({ confirmation_id: id }),
     output: z.object({ ...order.partial().shape, total: z.number(),
       status: z.enum([...order.shape.status.options, 'RECONFIRMATION_REQUIRED']),
-      confirmation_id: id.optional(), expires_at: z.string().optional(), message: z.string().optional() }),
+      confirmation_id: id.optional(), expires_at: z.string().optional(), message: z.string().optional(), allergen_notice: allergenNotice }),
   },
   track_order: {
     description: 'Track one of your own orders. Omit the order ID for your last order.',
