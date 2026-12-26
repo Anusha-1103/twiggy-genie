@@ -440,3 +440,14 @@ for (const city of cities) {
   byId('edit-city-select').append(option.cloneNode(true))
 }
 await refresh().catch(() => useToken(null, true))
+if (token) {
+  try {
+    const order = await (await request('/api/orders/active')).json()
+    if (order) {
+      const card = element('article', 'message assistant')
+      messages.append(card)
+      byId('welcome').hidden = true
+      trackOrder(order, card)
+    }
+  } catch { /* The cart remains available when tracking cannot be restored. */ }
+}

@@ -24,7 +24,7 @@ function plannerText(message, address) {
     .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|(?<![\w-])[\w-]{43}(?![\w-])/gi, '[id]')
 }
 
-export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy }) {
+export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy, orderForConfirmation }) {
   let usage = emptyUsage
   let note = ''
   const text = message.trim()
@@ -189,16 +189,25 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       try {
         result = await call('place_order', { confirmation_id: pending.id })
       } catch (error) {
-        if (!(error instanceof AppError) || error.code !== 'INVALID_CONFIRMATION') throw error
+        if (error instanceof AppError && error.code === 'INVALID_CONFIRMATION') {
+          state.pending = undefined
+          return await preview({}, words('expiredBill'))
+        }
+        if (error instanceof AppError && error.code !== 'TOOL_ERROR') throw error
         state.pending = undefined
-        return await preview({}, words('expiredBill'))
+        result = orderForConfirmation?.(pending.id)
+        if (!result) return say(words('uncertainOrder'), 'rejected')
+        state.recentOrderId = result.order_id
+        emit('order', result)
       }
       if (result.status === 'RECONFIRMATION_REQUIRED') {
         state.pending = { id: result.confirmation_id, stage: 2, version: pending.version }
         return say(words('second', { ...billFacts(await call('view_cart')) }), 'reconfirm')
       }
       state.lastFilters = undefined
-      await call('view_cart')
+      try { await call('view_cart') } catch {
+        emit('cart', { items: [], total: 0, eta_minutes: null, currency: 'INR' })
+      }
       return say(words('placed', { total: money(result.total), id: result.order_id }), 'placed')
     }
     if (/^(?:preview|review|checkout|check out)(?: my| the)?(?: cart| order)?[.!]?$/i.test(text)) {

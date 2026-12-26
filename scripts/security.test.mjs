@@ -145,7 +145,8 @@ test('five failed logins delay only that normalized email with the same result f
     for (let index = 0; index < 5; index++) {
       const response = await request('/api/auth/login', { body: { email, password: 'wrong-fixture-password' } })
       assert.equal(response.status, 401)
-      failureBodies.push(await response.json())
+      const { code, message } = await response.json()
+      failureBodies.push({ code, message })
     }
   }
   assert.ok(failureBodies.every((body) => JSON.stringify(body) === JSON.stringify(failureBodies[0])))
@@ -153,7 +154,8 @@ test('five failed logins delay only that normalized email with the same result f
   for (const email of addresses) {
     const response = await request('/api/auth/login', { body: { email: email.toUpperCase(), password } })
     assertRateLimited(response, 900)
-    replies.push(await response.json())
+    const { code, message } = await response.json()
+    replies.push({ code, message })
   }
   assert.deepEqual(replies[0], replies[1])
   clock += 15 * 60000
@@ -177,7 +179,7 @@ test('an order stays private through checkout, REST tracking, MCP tracking and s
 
 async function assertRevoked(token) {
   const endpoints = [
-    ['/api/profile', 'GET'], ['/api/chat', 'POST', { message: 'hello' }], ['/api/chat', 'DELETE'],
+    ['/api/profile', 'GET'], ['/api/profile', 'PUT', { budget: 500 }], ['/api/orders/active', 'GET'], ['/api/chat', 'POST', { message: 'hello' }], ['/api/chat', 'DELETE'],
     ['/api/auth/logout', 'POST'], ['/api/auth/logout-all', 'POST'],
     ['/api/auth/account', 'DELETE', { password }],
     ['/api/orders/unknown/events', 'GET'],

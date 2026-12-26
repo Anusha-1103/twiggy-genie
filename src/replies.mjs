@@ -25,6 +25,7 @@ const replies = {
   honey: [' I can’t check for honey from the menu labels.', ' Menu ke labels se shahad check nahi kar sakta.', ' मेनू के लेबल से शहद की पुष्टि नहीं हो सकती।'],
   updatedBill: ['The cart changed. Here’s a fresh bill. ', 'Cart badal gaya. Yeh naya bill hai. ', 'कार्ट बदल गया। यह नया बिल है। '],
   expiredBill: ['The previous bill expired or the cart changed. Here’s a fresh bill. ', 'Pichhla bill expire hua ya cart badla. Yeh naya bill hai. ', 'पिछला बिल समाप्त हो गया या कार्ट बदला है। यह नया बिल है। '],
+  uncertainOrder: ['I couldn’t verify the order. Check tracking before trying again.', 'Order confirm nahi hua. Dobara try karne se pehle tracking dekhiye.', 'ऑर्डर की पुष्टि नहीं हो सकी। दोबारा कोशिश से पहले उसकी स्थिति देखें।'],
   placed: ['Order placed for {total}. You can track it here. Your order ID is {id}.', 'Demo order {total} ka place ho gaya. Order ID {id} hai.', '{total} का डेमो ऑर्डर दर्ज हो गया। ऑर्डर आईडी {id} है।'],
   decline: ['Your cart is still here. Tell me what you’d like to change.', 'Cart yahin hai. Kya badalna chahiye?', 'आपका कार्ट यहीं है। आप क्या बदलना चाहेंगे?'],
   cancelledBill: ['I dropped the bill. Your cart is still here.', 'Bill hata diya. Aapka cart yahin hai.', 'बिल हटा दिया है। आपका कार्ट यहीं है।'],

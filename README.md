@@ -21,6 +21,8 @@ npm start
 
 Open [Genie](http://127.0.0.1:3000). Try the spicy meal suggestion as a guest, or use the account button to enter your address, diet, allergens and budget. Ask Genie to change the quantity, review the cart, then say “yes” to place a simulated order. The tracking card updates as the order progresses.
 
+For browsing, try “Chinese” followed by “under 300.” Genie keeps the cuisine, filters the choices by budget, and waits for you to pick a dish. If your cart has one dish above the new budget, the choices offer to swap that dish. Tool details are available under **Tool activity**.
+
 `npm run data` fetches the organizer ZIP and verifies its SHA-256 checksum. An existing installation at `dataset/twiggy_genie_v1/` is reused. Use `TWIGGY_DATA_DIR` to point at an alternative extracted path. The data archive, local credentials, and database live outside Git.
 
 Genie runs with a local intent parser by default. To enable the optional OpenAI-compatible planner, copy [`.env.example`](.env.example) to `.env` and set `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL`. The planner interprets the latest message. The turn controller selects and calls tools, and it owns the checkout approval flow.
@@ -177,3 +179,9 @@ Pending owner entry.
 Run `node --test scripts/security.test.mjs` for the request limits, account deletion, stream revocation, and privacy tests. The suite uses synthetic accounts and a local model stub.
 
 `LLM_DAILY_LIMIT` defaults to 100 model requests per UTC day across all users. The limit persists in SQLite, and Genie uses local parsing after it is reached. The Render Blueprint sets `PUBLIC_HTTPS=true` because Render terminates HTTPS at its edge and redirects public HTTP. [Render web service documentation](https://render.com/docs/web-services)
+
+### Local recovery checks
+
+In the 27 December 2026 IST run, 20 independent chats reached a cart preview in 631 ms of wall time on the development machine. The test creates no orders. Run `node --test scripts/reliability.test.mjs` to repeat it. A separate scenario placed an order, dropped the MCP reply, and verified that Genie recovered the original order from its receipt.
+
+For a file-backed database, Twiggy takes a consistent SQLite snapshot into the `backups/` directory next to the database once per UTC day and keeps the latest seven copies. To restore, stop Twiggy, archive the current database together with any `-wal` and `-shm` sidecars, then copy the selected snapshot to the configured `DB_PATH`. Start Twiggy, check `/api/health`, and verify a test account and its orders before putting the service back into use.

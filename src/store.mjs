@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, createHash, scrypt as derive, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 const scrypt = promisify(derive)
 const sessionLifetime = 7 * 86400000
@@ -45,7 +45,7 @@ export async function openStore(path = process.env.DB_PATH || 'storage/twiggy.sq
     );
     CREATE TABLE IF NOT EXISTS orders (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
-      created INTEGER NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0, snapshot TEXT NOT NULL
+      created INTEGER NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0, snapshot TEXT NOT NULL, confirmation_hash TEXT
     );
     CREATE INDEX IF NOT EXISTS orders_by_user ON orders(user_id, created);
     CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id);
@@ -66,8 +66,32 @@ export async function openStore(path = process.env.DB_PATH || 'storage/twiggy.sq
         WHERE email IS NULL`).run(now)
     }
     db.exec('CREATE INDEX IF NOT EXISTS users_by_temporary_expiry ON users(temporary_expires) WHERE email IS NULL')
+    if (!db.prepare('PRAGMA table_info(orders)').all().some(({ name }) => name === 'confirmation_hash')) {
+      db.exec('ALTER TABLE orders ADD COLUMN confirmation_hash TEXT')
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS order_confirmation ON orders(confirmation_hash) WHERE confirmation_hash IS NOT NULL')
   })
   return db
+}
+
+export function saveDailyBackup(db, dbPath, now = Date.now()) {
+  if (dbPath === ':memory:') return
+  const folder = join(dirname(dbPath), 'backups')
+  const name = `twiggy-${new Date(now).toISOString().slice(0, 10)}.sqlite`
+  const file = join(folder, name)
+  if (existsSync(file)) return
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const staging = `${file}.${randomUUID()}.tmp`
+  try {
+    // SQLite writes a consistent snapshot, including changes still in the WAL.
+    db.prepare('VACUUM INTO ?').run(staging)
+    chmodSync(staging, 0o600)
+    renameSync(staging, file)
+  } finally {
+    if (existsSync(staging)) unlinkSync(staging)
+  }
+  const older = readdirSync(folder).filter((name) => /^twiggy-\d{4}-\d{2}-\d{2}\.sqlite$/.test(name)).sort().reverse().slice(7)
+  for (const backup of older) unlinkSync(join(folder, backup))
 }
 
 export function transaction(db, action) {

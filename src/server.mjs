@@ -1,4 +1,5 @@
 import express from 'express'
+import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { cities, dishes, restaurants } from './catalog.mjs'
@@ -7,7 +8,7 @@ import { connectMcp, handleMcp } from './mcp.mjs'
 import { runTurn } from './genie.mjs'
 import { credentials, definitions, profile, profileChanges } from './schemas.mjs'
 import {
-  AppError, authenticate, createEvalUser, deleteAccount, digest, login, openStore, reserveModelCall, signup, sweepExpiredAccounts,
+  AppError, authenticate, createEvalUser, deleteAccount, digest, login, openStore, reserveModelCall, saveDailyBackup, signup, sweepExpiredAccounts,
 } from './store.mjs'
 
 const signupForm = credentials.extend({ profile: profile.extend({ address: z.string().trim().min(4).max(300) }) })
@@ -51,13 +52,16 @@ export async function startServer(options = {}) {
   const llmDailyLimit = Number(options.llmDailyLimit ?? process.env.LLM_DAILY_LIMIT ?? 100)
   if (!Number.isSafeInteger(llmDailyLimit) || llmDailyLimit < 0) throw new Error('LLM_DAILY_LIMIT must be a nonnegative integer.')
   const publicHttps = options.publicHttps ?? process.env.PUBLIC_HTTPS === 'true'
-  const db = await openStore(options.dbPath, now())
+  const dbPath = options.dbPath ?? (process.env.DB_PATH || 'storage/twiggy.sqlite')
+  const db = await openStore(dbPath, now())
   sweepExpiredAccounts(db, now())
+  try { saveDailyBackup(db, dbPath, now()) } catch { console.error('Database backup failed.') }
   const commerce = makeCommerce(db, options.commerce)
   const app = express()
   const states = new Map()
   const active = new Set()
   const orderStreams = new Map()
+  const chatStreams = new Set()
   const allowEval = options.allowEval ?? process.env.ENABLE_EVAL_TOKENS !== 'false'
   const planner = {
     ...(options.planner ?? {
@@ -80,6 +84,16 @@ export async function startServer(options = {}) {
   app.disable('x-powered-by')
   app.set('trust proxy', proxyHops || false)
   app.use((req, res, next) => {
+    const start = performance.now()
+    req.requestId = randomUUID()
+    res.set('X-Request-Id', req.requestId)
+    if (options.requestLogger) {
+      res.once('finish', () => options.requestLogger({
+        time: new Date().toISOString(), request_id: req.requestId, method: req.method,
+        route: typeof req.route?.path === 'string' ? req.route.path : 'unmatched',
+        status: res.statusCode, duration_ms: Math.round(performance.now() - start), ...res.locals.chatLog,
+      }))
+    }
     res.set({
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
       'Permissions-Policy': 'geolocation=(self), microphone=(), camera=()',
@@ -107,7 +121,15 @@ export async function startServer(options = {}) {
     states.delete(userId)
   }
 
-  app.get('/api/health', (req, res) => res.json({ status: 'ok', restaurants: restaurants.length, dishes: dishes.length }))
+  app.get('/api/health', (req, res) => {
+    const counts = { restaurants: restaurants.length, dishes: dishes.length }
+    try {
+      db.prepare('SELECT 1').get()
+      res.json({ status: 'ok', ...counts })
+    } catch {
+      res.status(503).json({ status: 'unavailable', ...counts, request_id: req.requestId })
+    }
+  })
   app.get('/api/cities', (req, res) => res.json({ cities: Object.keys(cities) }))
   app.post('/api/auth/signup', authLimit, async (req, res) => res.status(201).json(await signup(db, signupForm.parse(req.body), now)))
   app.post('/api/auth/login', authLimit, async (req, res) => res.json(await login(db, credentials.parse(req.body), now)))
@@ -167,21 +189,30 @@ export async function startServer(options = {}) {
     const { userId, bearer } = req
     if (active.has(userId)) throw new AppError('CHAT_BUSY', 'Wait for Genie to finish the previous message.', 409)
     active.add(userId)
-    const emit = setSse(res)
+    const streamEmit = setSse(res)
+    const tools = []
+    res.locals.chatLog = { tools, model: 'local', input_tokens: 0, output_tokens: 0 }
+    const emit = (name, data) => {
+      if (name === 'tool' && data.phase === 'running') tools.push(data.name)
+      streamEmit(name, data)
+    }
+    chatStreams.add(res)
+    res.on('close', () => chatStreams.delete(res))
     let client
     try {
-      client = await connectMcp(new URL('/mcp', internalUrl), bearer)
+      client = await (options.mcpConnect ?? connectMcp)(new URL('/mcp', internalUrl), bearer)
       const state = states.get(userId) ?? {}
       state.updated = now()
       states.set(userId, state)
       const turn = await runTurn({ message, user: commerce.profile(userId), state, client, emit, planner,
-        allergy: commerce.cartAllergy(userId),
+        allergy: commerce.cartAllergy(userId), orderForConfirmation: (id) => commerce.orderForConfirmation(userId, id),
         rememberAllergy: (rules, pending) => commerce.rememberCartAllergy(userId, rules, pending) })
       for (const segment of turn.text.match(/\S+\s*/g) ?? []) emit('delta', { text: segment })
+      Object.assign(res.locals.chatLog, { model: turn.usage.engine, input_tokens: turn.usage.input, output_tokens: turn.usage.output })
       emit('done', { outcome: turn.outcome, usage: turn.usage })
     } catch {
       console.error('Chat failed.')
-      emit('error', { message: 'Genie couldn’t finish this turn. Please try again.' })
+      emit('error', { message: 'Genie couldn’t finish this turn. Please try again.', request_id: req.requestId })
     } finally {
       active.delete(userId)
       if (client) await client.close().catch(() => {})
@@ -195,6 +226,7 @@ export async function startServer(options = {}) {
     res.status(204).end()
   })
 
+  app.get('/api/orders/active', auth, (req, res) => res.json(commerce.activeOrder(req.userId)))
   app.get('/api/orders/:orderId/events', auth, (req, res) => {
     const { userId, bearer } = req
     const input = definitions.track_order.input.parse({ order_id: req.params.orderId })
@@ -205,9 +237,11 @@ export async function startServer(options = {}) {
     }
     const emit = setSse(res)
     let interval
+    let keepAlive
     let previous
     const release = () => {
       clearInterval(interval)
+      clearInterval(keepAlive)
       if (streams.delete(stream) && !streams.size) orderStreams.delete(userId)
     }
     const stream = {
@@ -227,6 +261,7 @@ export async function startServer(options = {}) {
     res.once('close', release)
     push(initial)
     if (res.writableEnded) return
+    keepAlive = setInterval(() => { if (!res.destroyed) res.write(': keep-alive\n\n') }, 15000)
     interval = setInterval(() => {
       try {
         authenticate(db, bearer, now())
@@ -239,22 +274,22 @@ export async function startServer(options = {}) {
   })
 
   app.use(express.static(fileURLToPath(new URL('../public/', import.meta.url))))
-  app.use((req, res) => res.status(404).json({ code: 'NOT_FOUND', message: 'This route does not exist.' }))
-  app.use((error, _req, res, _next) => {
+  app.use((req, res) => res.status(404).json({ code: 'NOT_FOUND', message: 'This route does not exist.', request_id: req.requestId }))
+  app.use((error, req, res, _next) => {
     if (res.headersSent) return res.end()
     if (error instanceof AppError) {
       if (error.retryAfter !== undefined) res.set('Retry-After', String(error.retryAfter))
-      return res.status(error.status).json({ code: error.code, message: error.message })
+      return res.status(error.status).json({ code: error.code, message: error.message, request_id: req.requestId })
     }
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ code: 'INVALID_INPUT', message: error.issues.map((issue) =>
+      return res.status(400).json({ code: 'INVALID_INPUT', request_id: req.requestId, message: error.issues.map((issue) =>
         `${issue.path.join('.') || 'request'} ${issue.message}`).join('. ') })
     }
     if (error.status === 400 || error.status === 413) {
-      return res.status(error.status).json({ code: 'INVALID_BODY', message: 'Expected a valid JSON request within the size limit.' })
+      return res.status(error.status).json({ code: 'INVALID_BODY', request_id: req.requestId, message: 'Expected a valid JSON request within the size limit.' })
     }
     console.error('Request failed.')
-    return res.status(500).json({ code: 'SERVER_ERROR', message: 'Twiggy encountered a server error.' })
+    return res.status(500).json({ code: 'SERVER_ERROR', request_id: req.requestId, message: 'Twiggy encountered a server error.' })
   })
 
   const host = options.host ?? process.env.HOST ?? process.env.IP ?? '127.0.0.1'
@@ -272,19 +307,45 @@ export async function startServer(options = {}) {
     for (const [id, state] of states) if (!active.has(id) && time - state.updated > 1800000) states.delete(id)
     try {
       sweepExpiredAccounts(db, time)
+      saveDailyBackup(db, dbPath, time)
     } catch {
       console.error('Account cleanup failed.')
     }
   }, 60000).unref()
-  return { url: internalUrl.origin, db, commerce, server, async close() {
+  let closing
+  function close() {
+    if (closing) return closing
     clearInterval(cleanup)
-    for (const userId of orderStreams.keys()) closeTracking(userId)
-    await new Promise((resolve) => server.close(resolve))
-    db.close()
-  } }
+    closing = new Promise((resolve) => {
+      server.close(resolve)
+      server.closeIdleConnections()
+      for (const userId of orderStreams.keys()) closeTracking(userId)
+      for (const stream of chatStreams) stream.end()
+    })
+    const deadline = setTimeout(() => server.closeAllConnections(), 8500).unref()
+    closing = closing.finally(() => {
+      clearTimeout(deadline)
+      db.close()
+    })
+    return closing
+  }
+  return { url: internalUrl.origin, db, commerce, server, close }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const instance = await startServer()
+  const instance = await startServer({ requestLogger: (record) => console.log(JSON.stringify(record)) })
   console.log(`Twiggy Genie is listening on ${instance.url}`)
+  let stopping = false
+  async function shutdown() {
+    if (stopping) return
+    stopping = true
+    const deadline = setTimeout(() => process.exit(1), 9500).unref()
+    try {
+      await instance.close()
+      clearTimeout(deadline)
+      process.exit(0)
+    } catch { process.exit(1) }
+  }
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
 }

@@ -239,11 +239,22 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
             message: `This total is above ${reason}. Ask the user for a second confirmation.` }
         }
         const orderId = randomUUID()
-        db.prepare('INSERT INTO orders (id, user_id, created, snapshot) VALUES (?, ?, ?, ?)')
-          .run(orderId, id, now(), JSON.stringify({ items: summary.items, total: summary.total, eta_minutes: summary.eta_minutes, address: summary.address }))
+        db.prepare('INSERT INTO orders (id, user_id, created, snapshot, confirmation_hash) VALUES (?, ?, ?, ?, ?)')
+          .run(orderId, id, now(), JSON.stringify({ items: summary.items, total: summary.total, eta_minutes: summary.eta_minutes, address: summary.address }), key.token_hash)
         saveCart(id, { items: [], constraints: {}, version: cart.version + 1 })
         return readOrder(id, orderId)
       })
+    },
+    orderForConfirmation(id, confirmationId) {
+      const order = db.prepare('SELECT id FROM orders WHERE user_id = ? AND confirmation_hash = ?')
+        .get(id, digest(confirmationId))
+      return order ? readOrder(id, order.id) : null
+    },
+    activeOrder(id) {
+      const candidate = db.prepare('SELECT id FROM orders WHERE user_id = ? AND cancelled = 0 ORDER BY created DESC, rowid DESC LIMIT 1').get(id)
+      if (!candidate) return null
+      const order = readOrder(id, candidate.id)
+      return order.status === 'DELIVERED' ? null : order
     },
     track_order: (id, input) => readOrder(id, input.order_id),
     cancel_order(id, input) {
