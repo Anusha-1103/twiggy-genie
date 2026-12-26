@@ -85,3 +85,22 @@ export function readMaxMinutes(text) {
     return minutes === undefined ? 30 : Number(minutes)
   }))
 }
+
+const affirmativeReplies = new Set([
+  'yes', 'yes please', 'yes, please', 'yes go ahead', 'yes, go ahead',
+  'yes place it', 'yes, place it', 'yes place the order', 'yes, place the order',
+  'yeah', 'yep', 'ok', 'okay', 'sure', 'confirm', 'confirm order', 'place it', 'place the order',
+  'haan', 'han', 'haan ji', 'ji haan', 'kar do', 'हाँ',
+])
+const negativeReplies = new Set([
+  'no', 'no thanks', 'no, thanks', 'nope', 'not now', "don't order", 'dont order',
+  'stop', 'abort', 'nahi', 'rehne do', 'नहीं',
+])
+
+export function readReply(text) {
+  const reply = text.trim().toLowerCase().replace(/’/g, "'")
+    .replace(/\s+/g, ' ').replace(/[.!।]$/, '').trim()
+  if (affirmativeReplies.has(reply)) return 'yes'
+  if (negativeReplies.has(reply)) return 'no'
+  return 'other'
+}

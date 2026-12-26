@@ -1,11 +1,9 @@
 import { AppError } from './store.mjs'
 import { allergenKeys, normalize, stricterDiet } from './catalog.mjs'
 import { parseIntent, planIntent } from './intent.mjs'
-import { readAllergenNotice, readDiet } from './language.mjs'
+import { readAllergenNotice, readDiet, readReply } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
-const approved = /^(?:yes(?:,? (?:please|place (?:it|the order)))?|confirm(?: order)?|place the order|haan|han|हाँ|ji haan)[.! ]*$/i
-const declined = /^(?:no(?: thanks)?|not now|don.t order|stop|abort|nahi)[.! ]*$/i
 const money = (amount) => `₹${amount.toLocaleString('en-IN')}`
 const describeItems = (cart) => cart.items.map((item) => `${item.quantity} × ${item.name}`).join(', ')
 const statusText = (status) => status.toLowerCase().replaceAll('_', ' ')
@@ -18,11 +16,18 @@ function rules(filters) {
 
 export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy }) {
   let usage = emptyUsage
-  const say = (text, outcome) => ({ text, outcome, usage })
+  function say(text, outcome) {
+    if (state.pending) state.pending.prompted = outcome === 'preview' || outcome === 'reconfirm'
+    return { text, outcome, usage }
+  }
   async function call(name, args = {}) {
     emit('tool', { name, phase: 'running' })
     try {
       const result = await client.call(name, args)
+      if (name === 'add_to_cart' || (name === 'place_order' && result.order_id) ||
+        (name === 'view_cart' && state.pending && result.version !== state.pending.version)) {
+        state.pending = undefined
+      }
       emit('tool', { name, phase: 'complete', summary: name === 'search_restaurants'
         ? `${result.restaurants.length} kitchens matched` : result.status ? statusText(result.status) : undefined })
       if (['view_cart', 'add_to_cart', 'preview_order'].includes(name)) {
@@ -38,9 +43,10 @@ export async function runTurn({ message, user, state, client, emit, planner, all
   }
 
   const text = message.trim()
-  const pending = state.pending
+  const reply = readReply(text)
+  const billWasShown = state.pending?.prompted
+  if (state.pending) state.pending.prompted = false
   const offer = state.offer
-  state.pending = undefined
   state.offer = undefined
   let chatRules = allergy
   function cartRules(filters) {
@@ -51,9 +57,9 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     const extraDiet = stricterDiet(chatRules.diet, diet) === chatRules.diet ? undefined : diet
     return { ...limits, allergens: additional?.length ? additional : undefined, diet: extraDiet }
   }
-  async function preview(filters = {}) {
+  async function preview(filters = {}, intro = '') {
     const result = await call('preview_order', cartRules(filters))
-    state.pending = { id: result.confirmation_id, stage: 1 }
+    state.pending = { id: result.confirmation_id, stage: 1, version: result.version }
     const label = `${describeItems(result)} for ${money(result.total)}, arriving in about ${result.eta_minutes} minutes.`
     const above = result.total > 2000
       ? `₹2,000${result.above_default_budget ? ' and your default budget' : ''}`
@@ -61,10 +67,19 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     const warning = result.requires_second_confirmation
       ? ` This exceeds ${above}. I’ll ask you to confirm the total again before placing it.`
       : ''
-    return say(`Your cart has ${label}${warning} Reply “yes” to confirm.`, 'preview')
+    return say(`${intro}Your cart has ${label}${warning} Reply “yes” to confirm.`, 'preview')
+  }
+  function remindBill(cart) {
+    const second = state.pending.stage === 2
+    return say(`Your cart still has ${describeItems(cart)} for ${money(cart.total)}, arriving in about ${cart.eta_minutes} minutes. Shall I place this order? Reply “yes” to confirm${second ? ' again' : ''}.`,
+      second ? 'reconfirm' : 'preview')
   }
 
   try {
+    if (reply === 'no') {
+      state.pending = undefined
+      return say('Your cart is still here. Tell me what you’d like to change.', 'declined')
+    }
     const pendingAction = allergy.pending ? parseIntent(text, { hasCart: false }) : undefined
     const recoveryAction = pendingAction && ['cart', 'remove', 'track', 'cancel'].includes(pendingAction.action)
       ? pendingAction : undefined
@@ -79,25 +94,36 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         ? `The menu’s allergen labels don’t cover ${declared.unknown.join(', ')}. I’ll pause food suggestions and checkout. Which allergens should I check?`
         : 'Which allergens should I avoid? You can list them separated by commas.', 'clarify')
     }
-    if (approved.test(text)) {
-      if (!pending && offer) {
+    if (reply === 'yes') {
+      if (offer) {
         const cart = await call('view_cart')
         if (cart.version !== offer.version) return say('Your cart changed. What would you like to add now?', 'clarify')
         await call('add_to_cart', offer.input)
         state.lastFilters = offer.filters
         return await preview()
       }
-      if (!pending) return say('Which cart would you like to review? Say “preview my cart” to see the current total.', 'clarify')
-      const result = await call('place_order', { confirmation_id: pending.id })
+      if (!state.pending) return say('Which cart would you like to review? Say “preview my cart” to see the current total.', 'clarify')
+      if (!billWasShown) {
+        const cart = await call('view_cart')
+        return state.pending ? remindBill(cart) : await preview({}, 'The cart changed. Here’s a fresh bill. ')
+      }
+      const pending = state.pending
+      let result
+      try {
+        result = await call('place_order', { confirmation_id: pending.id })
+      } catch (error) {
+        if (!(error instanceof AppError) || error.code !== 'INVALID_CONFIRMATION') throw error
+        state.pending = undefined
+        return await preview({}, 'The previous bill expired or the cart changed. Here’s a fresh bill. ')
+      }
       if (result.status === 'RECONFIRMATION_REQUIRED') {
-        state.pending = { id: result.confirmation_id, stage: 2 }
+        state.pending = { id: result.confirmation_id, stage: 2, version: pending.version }
         return say(`Please confirm again. The total is ${money(result.total)}. Reply “yes” a second time to place it.`, 'reconfirm')
       }
       state.lastFilters = undefined
       await call('view_cart')
       return say(`Order placed for ${money(result.total)}. You can track it here. Your order ID is ${result.order_id}.`, 'placed')
     }
-    if (declined.test(text)) return say('Your cart is still here. Tell me what you’d like to change.', 'declined')
     if (/^(?:preview|review|checkout|check out)(?: my| the)?(?: cart| order)?[.!]?$/i.test(text)) return await preview()
 
     const cart = await call('view_cart')
@@ -113,7 +139,9 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         usage = { ...emptyUsage, cost: null, engine: 'local_fallback' }
       }
     }
-    if (plan.action === 'clarify') return say(plan.question ?? 'What dish or cuisine would you like?', 'clarify')
+    if (plan.action === 'clarify') {
+      return state.pending ? remindBill(cart) : say(plan.question ?? 'What dish or cuisine would you like?', 'clarify')
+    }
     if (plan.action === 'cart') {
       return say(cart.items.length ? `Your cart has ${describeItems(cart)} for ${money(cart.total)}.` : 'Your cart is empty.', 'cart')
     }
@@ -198,9 +226,6 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     return await preview()
   } catch (error) {
     if (!(error instanceof AppError)) throw error
-    if (error.code === 'INVALID_CONFIRMATION') {
-      return say('That preview has expired or the cart changed. Say “preview my cart” to review it again.', 'expired')
-    }
     return say(error.message, 'rejected')
   }
 }

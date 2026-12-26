@@ -5,7 +5,10 @@ import { connectMcp } from '../src/mcp.mjs'
 import { dishes, restaurantById } from '../src/catalog.mjs'
 
 let instance
-before(async () => { instance = await startServer({ port: 0, dbPath: ':memory:', planner: {} }) })
+let clock = Date.now()
+before(async () => {
+  instance = await startServer({ port: 0, dbPath: ':memory:', planner: {}, commerce: { now: () => clock } })
+})
 after(async () => { await instance.close() })
 
 function request(path, { method = 'POST', token, body } = {}) {
@@ -34,6 +37,7 @@ async function chatUser(t, profile = {}) {
     assert.ok(done, `Genie did not complete the turn: ${message}`)
     return { outcome: done.data.outcome,
       text: frames.filter(({ name }) => name === 'delta').map(({ data }) => data.text).join(''),
+      calls: frames.filter(({ name, data }) => name === 'tool' && data.phase === 'running').map(({ data }) => data.name),
       carts: frames.filter(({ name }) => name === 'cart').map(({ data }) => data),
       orders: frames.filter(({ name }) => name === 'order').map(({ data }) => data),
     }
@@ -207,4 +211,75 @@ test('MCP requires a second approval above the profile budget even under ₹2,00
   const order = await mcp.call('place_order', { confirmation_id: first.confirmation_id })
   assert.equal(order.status, 'PLACED')
   assert.equal(order.total, cart.total)
+})
+
+test('“sure” approves an open bill', async (t) => {
+  const { mcp, say } = await chatUser(t)
+  assert.equal((await say('dosa')).outcome, 'preview')
+  const cart = await mcp.call('view_cart')
+  const order = await say('sure')
+  assert.equal(order.outcome, 'placed')
+  assert.equal(order.orders.length, 1)
+  assert.equal(order.orders[0].total, cart.total)
+})
+
+test('“hmm” repeats the same bill without consuming or renewing it', async (t) => {
+  const { mcp, say } = await chatUser(t)
+  assert.equal((await say('dosa')).outcome, 'preview')
+  const cart = await mcp.call('view_cart')
+  const reminder = await say('hmm')
+  assert.ok(reminder.text.includes(`₹${cart.total.toLocaleString('en-IN')}`))
+  assert.match(reminder.text, /(?:place|order).*\?/i)
+  assert.ok(!reminder.calls.includes('preview_order') && !reminder.calls.includes('place_order'))
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+  assert.equal((await say('yes')).outcome, 'placed')
+})
+
+test('“yes but make it two” edits the cart and requires approval of the new bill', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 1500 })
+  assert.equal((await say('dosa')).outcome, 'preview')
+  const previous = await mcp.call('view_cart')
+  const changed = await say('yes but make it two')
+  assert.equal(changed.outcome, 'preview')
+  assert.ok(!changed.calls.includes('place_order'))
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+  const cart = await mcp.call('view_cart')
+  assert.equal(cart.items[0].quantity, 2)
+  assert.equal(cart.total, 2 * previous.total)
+  assert.equal((await say('yes')).outcome, 'placed')
+})
+
+test('an expired bill gets a fresh preview and needs a new yes', async (t) => {
+  const { mcp, say } = await chatUser(t)
+  assert.equal((await say('dosa')).outcome, 'preview')
+  const cart = await mcp.call('view_cart')
+  clock += 120001
+  const fresh = await say('yes')
+  assert.equal(fresh.outcome, 'preview')
+  assert.match(fresh.text, /expired|fresh|new bill/i)
+  assert.ok(fresh.text.includes(`₹${cart.total.toLocaleString('en-IN')}`))
+  assert.equal(fresh.orders.length, 0)
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+  assert.equal((await say('yes')).outcome, 'placed')
+})
+
+test('approval of a bill from before an MCP edit only displays the updated cart', async (t) => {
+  const { mcp, say } = await chatUser(t, { budget: 1500 })
+  assert.equal((await say('dosa')).outcome, 'preview')
+  const before = await mcp.call('view_cart')
+  await mcp.call('add_to_cart', { dish_id: before.items[0].id, quantity: 2, mode: 'set' })
+  const fresh = await say('yes')
+  assert.equal(fresh.outcome, 'preview')
+  assert.equal(fresh.carts.at(-1).items[0].quantity, 2)
+  assert.equal(fresh.orders.length, 0)
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+  assert.equal((await say('yes')).orders[0].total, before.total * 2)
+})
+
+test('“nope” discards the bill and later approval cannot place it', async (t) => {
+  const { mcp, say } = await chatUser(t)
+  assert.equal((await say('dosa')).outcome, 'preview')
+  assert.equal((await say('nope')).outcome, 'declined')
+  assert.ok(!(await say('yes')).calls.includes('place_order'))
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
 })

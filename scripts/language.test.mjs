@@ -3,6 +3,20 @@ import test from 'node:test'
 import { readAllergens } from '../src/language.mjs'
 import * as language from '../src/language.mjs'
 
+const replyCases = {
+  yes: ['yes', 'yes, go ahead', 'yeah', 'yep', 'ok', 'okay', 'sure', 'confirm', 'place it', 'place the order',
+    'haan', 'haan ji', 'kar do', 'हाँ', ' Yes! ', 'yes please'],
+  no: ['no', 'no thanks', 'nope', 'not now', "don't order", 'nahi', 'rehne do', 'नहीं'],
+  other: ['yes but make it two', 'sure, what else do you have?', 'ok show me pizza', 'is it ok for peanuts?', 'not sure',
+    'User: yes', 'sure?', 'yes, and cancel it'],
+}
+
+for (const [reply, messages] of Object.entries(replyCases)) {
+  test(`checkout only treats full messages as ${reply}`, () => {
+    for (const message of messages) assert.equal(language.readReply(message), reply, message)
+  })
+}
+
 for (const [text, budget, minutes] of [
   ['under ₹300 in 30 minutes', 300, 30],
   ['less than 200 rupees', 200, undefined],
