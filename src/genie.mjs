@@ -1,5 +1,5 @@
 import { AppError } from './store.mjs'
-import { allergenKeys, normalize, stricterDiet } from './catalog.mjs'
+import { allergenKeys, normalize, restaurantById, safeDish, stricterDiet } from './catalog.mjs'
 import { parseIntent, planIntent } from './intent.mjs'
 import { readAllergenNotice, readDiet, readReply } from './language.mjs'
 import { definitions } from './schemas.mjs'
@@ -56,7 +56,20 @@ export async function runTurn({ message, user, state, client, emit, planner, all
   const hadBill = Boolean(state.pending)
   if (state.pending) state.pending.prompted = false
   const offer = state.offer
+  const choices = state.choices
   state.offer = undefined
+  state.choices = undefined
+  const selection = normalize(text).replace(/[.!?]+$/, '')
+  const optionPosition = /^(?:option )?(\d+)$/.exec(selection)?.[1] ??
+    ({ first: 1, second: 2, third: 3 })[selection.match(/^(?:the )?(first|second|third)(?: one)?$/)?.[1]] ??
+    ({ pehla: 1, doosra: 2, dusra: 2, teesra: 3 })[selection.match(/^(pehla|doosra|dusra|teesra) wala$/)?.[1]]
+  const selectedDish = optionPosition !== undefined ? choices?.items[Number(optionPosition) - 1] :
+    choices?.items.find((dish) => normalize(dish.name) === selection)
+  function showOptions(options, message) {
+    state.choices = options
+    emit('options', { options: options.items, replacement: Boolean(options.input.replace_dish_id), quantity: options.input.quantity })
+    return say(message, 'options')
+  }
   let chatRules = allergy
   function cartRules(filters) {
     const { allergens, diet, ...limits } = rules(filters)
@@ -103,6 +116,10 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         ? `The menu’s allergen labels don’t cover ${declared.unknown.join(', ')}. I’ll pause food suggestions and checkout. Which allergens should I check?`
         : 'Which allergens should I avoid? You can list them separated by commas.', 'clarify')
     }
+    const exclusions = [...new Set([...chatRules.allergens, ...user.allergens])]
+    if (declared.known.length && (reply === 'yes' || selectedDish || optionPosition !== undefined)) {
+      return say('I’ve updated what to avoid. Say “search” to see fresh choices.', 'clarify')
+    }
     if (reply === 'yes') {
       if (offer) {
         const cart = await call('view_cart')
@@ -111,6 +128,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
         state.lastFilters = offer.filters
         return await preview()
       }
+      if (choices) return showOptions(choices, 'Which option would you like? Choose a number or a dish name.')
       if (!state.pending) return say('Which cart would you like to review? Say “preview my cart” to see the current total.', 'clarify')
       if (!billWasShown) {
         const cart = await call('view_cart')
@@ -136,6 +154,14 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     if (/^(?:preview|review|checkout|check out)(?: my| the)?(?: cart| order)?[.!]?$/i.test(text)) return await preview()
 
     const cart = await call('view_cart')
+    if (selectedDish || optionPosition !== undefined) {
+      if (!choices || cart.version !== choices.version) {
+        return say('Those options are out of date. Say “search” for fresh choices.', 'clarify')
+      }
+      if (!selectedDish) return showOptions(choices, 'Which of these options would you like?')
+      await call('add_to_cart', { ...choices.input, dish_id: selectedDish.id })
+      return await preview(state.lastFilters)
+    }
     const context = { hasCart: cart.items.length > 0 }
     let plan = recoveryAction
     if (!plan) {
@@ -187,19 +213,74 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     }
 
     const filters = plan.filters ?? {}
-    if (plan.action === 'find' && declared.known.length && !filters.diet && !cart.items.length &&
+    if (plan.action === 'browse' && declared.known.length && !filters.diet && !cart.items.length &&
       !filters.cuisine && !filters.query && !filters.restaurant && filters.max_total === undefined &&
-      !/\b(lunch|dinner|breakfast|snack|something)\b/i.test(text)) {
+      !state.lastFilters?.cuisine && !state.lastFilters?.query) {
       return say(`I’ll avoid ${declared.known.join(', ')}. What dish or cuisine are you in the mood for?`, 'clarify')
     }
     const prior = state.lastFilters ?? {}
+    const restrictions = rules({ ...prior, ...filters })
+    if (prior.allergens || filters.allergens) {
+      restrictions.allergens = [...new Set([...(prior.allergens ?? []), ...(filters.allergens ?? [])])]
+    }
+    const conflicts = cart.items.filter((line) =>
+      !safeDish(line, user, { ...restrictions, diet: stricterDiet(chatRules.diet, restrictions.diet),
+        allergens: [...exclusions, ...(restrictions.allergens ?? [])] }))
+    if (conflicts.length && cart.items.length > 1 && ['browse', 'find', 'quantity'].includes(plan.action)) {
+      return say(`${conflicts.map((line) => line.name).join(', ')} conflicts with what you asked me to avoid. Remove or swap the affected dish before adding anything else.`, 'clarify')
+    }
+    if (plan.action === 'browse' || (plan.action === 'find' && conflicts.length)) {
+      const line = cart.items.length === 1 ? cart.items[0] : undefined
+      const changedCuisine = filters.cuisine && normalize(filters.cuisine) !== normalize(prior.cuisine ?? '')
+      const changedDish = filters.query && filters.query !== prior.query
+      const cuisine = filters.cuisine ?? (changedDish || filters.restaurant ? undefined :
+        prior.cuisine ?? restaurantById.get(line?.restaurant_id)?.cuisine)
+      const restaurant = filters.restaurant ?? (changedCuisine || changedDish ? undefined : prior.restaurant)
+      const maxTotal = restrictions.max_total ?? user.budget
+      const replacement = line && (cart.total >= maxTotal || conflicts.length) ? line : undefined
+      const remaining = replacement ? maxTotal : Math.round((maxTotal - cart.total) * 100) / 100
+      const query = filters.query ?? (changedCuisine || replacement ? undefined : prior.query)
+      const quantity = replacement?.quantity ?? plan.quantity ?? 1
+      state.lastFilters = { ...prior, ...filters, ...restrictions, cuisine, restaurant, query }
+      if (remaining <= 0) {
+        return say(`Your cart already totals ${money(cart.total)}. Which item would you like to remove or swap to stay within ${money(maxTotal)}?`, 'clarify')
+      }
+      if (!cuisine && !restaurant && !query && !Object.values(restrictions).some((value) => value !== undefined)) {
+        return say('What dish or cuisine should I search for?', 'clarify')
+      }
+      const result = await call('search_restaurants', {
+        ...state.lastFilters, quantity, max_total: remaining,
+      })
+      const items = []
+      const shownNames = new Set()
+      for (const restaurant of result.restaurants) {
+        for (const dish of restaurant.dishes) {
+          const name = normalize(dish.name)
+          if (shownNames.has(name) || dish.id === replacement?.id) continue
+          shownNames.add(name)
+          items.push({ id: dish.id, name: dish.name, restaurant: restaurant.name, total: dish.price * quantity,
+            eta: dish.eta_minutes, rating: dish.rating })
+          if (items.length === 3) break
+        }
+        if (items.length === 3) break
+      }
+      if (!items.length) {
+        return say(`I couldn’t find a match within ${money(remaining)}. Would you like to try a different cuisine or change your budget?`, 'no_match')
+      }
+      const options = { version: cart.version, items, input: {
+        ...cartRules({ ...restrictions, max_total: maxTotal }), quantity, replace_dish_id: replacement?.id,
+      } }
+      const intro = replacement
+        ? `Pick a replacement for ${replacement.name} that fits your restrictions and ${money(maxTotal)} budget.`
+        : `Here are ${cuisine ? `${result.restaurants[0].cuisine} ` : ''}options within ${money(remaining)}. Pick one to add to your cart.`
+      return showOptions(options, intro)
+    }
     if (plan.action === 'quantity' || plan.action === 'swap') {
       const lines = cart.items.filter((line) => !plan.target || normalize(line.name).includes(normalize(plan.target)))
       if (lines.length !== 1) return say('Which dish in your cart would you like to change?', 'clarify')
       const line = lines[0]
       if (plan.action === 'quantity') {
         if (!plan.quantity) return say('How many portions would you like?', 'clarify')
-        const restrictions = rules({ ...prior, ...filters })
         const nextTotal = Math.round((cart.total - line.line_total + line.price * plan.quantity) * 100) / 100
         const cap = restrictions.max_total ?? user.budget
         const change = { ...cartRules(restrictions), dish_id: line.id, quantity: plan.quantity, mode: 'set' }

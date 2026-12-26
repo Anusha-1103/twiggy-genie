@@ -171,3 +171,50 @@ test('Genie edits quantities and swaps a dish before accepting a fresh yes', asy
   assert.match(await chat('yes'), /"outcome":"placed"/)
   assert.equal((await client.call('track_order')).items[0].id, replacement.id)
 })
+
+test('Genie browses and refines Chinese options before an explicit cart selection', async () => {
+  const { client, token } = await user()
+  async function chat(message) {
+    const reply = await json('/api/chat', { message }, token)
+    assert.equal(reply.status, 200)
+    return reply.text()
+  }
+  const browse = await chat('Chinese')
+  assert.match(browse, /"outcome":"options"/)
+  assert.doesNotMatch(browse, /"name":"add_to_cart"/)
+  assert.equal((await client.call('view_cart')).items.length, 0)
+
+  const narrowed = await chat('under 300')
+  const event = narrowed.match(/^event: options\ndata: (.+)$/m)
+  assert.ok(event)
+  const options = JSON.parse(event[1]).options
+  assert.ok(options.length > 0)
+  assert.ok(options.every((dish) => dish.total <= 300))
+  assert.doesNotMatch(narrowed, /"name":"add_to_cart"/)
+  assert.match(await chat('option 1'), /"outcome":"preview"/)
+  const cart = await client.call('view_cart')
+  assert.equal(cart.items[0].id, options[0].id)
+  assert.equal(restaurantById.get(cart.items[0].restaurant_id).cuisine, 'Chinese')
+  await assert.rejects(client.call('track_order'), code('ORDER_NOT_FOUND'))
+})
+
+test('a lower budget offers a swap for an existing over-budget item', async () => {
+  const { client, token } = await user()
+  const expensive = availableDish((item) => restaurantById.get(item.restaurant_id).cuisine === 'Chinese' &&
+    item.veg_type === 'veg' && item.price > 300 && item.price <= 500)
+  await client.call('add_to_cart', { dish_id: expensive.id })
+  const previous = await client.call('preview_order')
+  const result = await json('/api/chat', { message: 'under 300' }, token).then((reply) => reply.text())
+  const event = result.match(/^event: options\ndata: (.+)$/m)
+  assert.ok(event)
+  assert.equal(JSON.parse(event[1]).replacement, true)
+  assert.equal((await client.call('view_cart')).items[0].id, expensive.id)
+  const confirm = await json('/api/chat', { message: 'option 1' }, token).then((reply) => reply.text())
+  assert.match(confirm, /"outcome":"preview"/)
+  const cart = await client.call('view_cart')
+  assert.equal(cart.items.length, 1)
+  assert.ok(cart.total <= 300)
+  assert.equal(restaurantById.get(cart.items[0].restaurant_id).cuisine, 'Chinese')
+  await assert.rejects(client.call('place_order', { confirmation_id: previous.confirmation_id }), code('INVALID_CONFIRMATION'))
+  await assert.rejects(client.call('track_order'), code('ORDER_NOT_FOUND'))
+})

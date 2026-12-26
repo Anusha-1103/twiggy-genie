@@ -39,6 +39,7 @@ async function chatUser(t, profile = {}) {
       text: frames.filter(({ name }) => name === 'delta').map(({ data }) => data.text).join(''),
       calls: frames.filter(({ name, data }) => name === 'tool' && data.phase === 'running').map(({ data }) => data.name),
       carts: frames.filter(({ name }) => name === 'cart').map(({ data }) => data),
+      options: frames.find(({ name }) => name === 'options')?.data.options ?? [],
       orders: frames.filter(({ name }) => name === 'order').map(({ data }) => data),
     }
   }
@@ -48,7 +49,7 @@ async function chatUser(t, profile = {}) {
 async function previewCuisines(say, message) {
   const first = await say(message)
   // The current UI asks the diner to choose when browsing a cuisine.
-  const preview = first.outcome === 'choices' ? await say('option 1') : first
+  const preview = first.outcome === 'options' ? await say('option 1') : first
   assert.equal(preview.outcome, 'preview')
   return [first, preview]
 }
@@ -408,5 +409,65 @@ test('a different unlabelled ingredient is not silently ignored', async (t) => {
   const result = await say('dosa without tomato under ₹300')
   assert.match(result.text, /(?:can’t|cannot|don’t|doesn’t).*tomato/i)
   assert.ok(!result.calls.includes('add_to_cart'))
+  assert.deepEqual((await mcp.call('view_cart')).items, [])
+})
+
+
+test('browsing streams up to three rated dishes and “the second one” only previews that dish', async (t) => {
+  const { say, mcp } = await chatUser(t)
+  const browse = await say('show me dosa options')
+  assert.equal(browse.outcome, 'options')
+  assert.ok(browse.options.length >= 2 && browse.options.length <= 3)
+  assert.equal(new Set(browse.options.map((dish) => dish.id)).size, browse.options.length)
+  for (const dish of browse.options) {
+    assert.match(dish.name, /dosa/i)
+    assert.ok(dish.restaurant && dish.total > 0 && dish.eta > 0 && dish.rating > 0 && dish.rating <= 5)
+  }
+  assert.deepEqual((await mcp.call('view_cart')).items, [])
+  assert.ok(!browse.calls.includes('add_to_cart'))
+  const selection = await say('the second one')
+  assert.equal(selection.outcome, 'preview')
+  assert.deepEqual((await mcp.call('view_cart')).items.map(({ id, quantity }) => [id, quantity]), [[browse.options[1].id, 1]])
+  assert.ok(!selection.calls.includes('place_order'))
+})
+
+test('browsing wording covers comparisons and accepts a number, Hinglish, or a shown name', async (t) => {
+  for (const [query, select, index] of [
+    ['what about dosa?', () => '1', 0],
+    ['suggest dosa', () => 'doosra wala', 1],
+    ['which dosa is available?', (items) => items[0].name, 0],
+    ['dosa options kya hai?', () => '2', 1],
+  ]) {
+    const { say, mcp } = await chatUser(t)
+    const browse = await say(query)
+    assert.equal(browse.outcome, 'options', query)
+    assert.deepEqual((await mcp.call('view_cart')).items, [])
+    assert.equal((await say(select(browse.options))).outcome, 'preview', query)
+    assert.deepEqual((await mcp.call('view_cart')).items.map(({ id }) => id), [browse.options[index].id])
+  }
+})
+
+test('direct requests and a plain dish name still preview a bill', async (t) => {
+  for (const query of ['order dosa', 'get me a dosa', 'I want a dosa', 'dosa']) {
+    const { say } = await chatUser(t)
+    const result = await say(query)
+    assert.equal(result.outcome, 'preview', query)
+    assert.ok(!result.calls.includes('place_order'))
+  }
+})
+
+test('a browsing confirmation does not order an open bill and stale options cannot change an edited cart', async (t) => {
+  const { say, mcp } = await chatUser(t, { budget: 1000 })
+  const bill = await say('dosa')
+  assert.equal(bill.outcome, 'preview')
+  const browse = await say('show me dosa options')
+  assert.equal(browse.outcome, 'options')
+  const confirmation = await say('yes')
+  assert.equal(confirmation.outcome, 'options')
+  assert.ok(!confirmation.calls.includes('place_order'))
+  const { items } = await mcp.call('view_cart')
+  await mcp.call('add_to_cart', { dish_id: items[0].id, quantity: 0, mode: 'set' })
+  const stale = await say('the second one')
+  assert.equal(stale.outcome, 'clarify')
   assert.deepEqual((await mcp.call('view_cart')).items, [])
 })

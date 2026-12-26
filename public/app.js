@@ -13,6 +13,7 @@ let orderStream
 let orderElement
 let openOrderId
 let action
+let choiceButtons = []
 
 function element(tag, className, text) {
   const node = document.createElement(tag)
@@ -143,10 +144,12 @@ async function startGuest() {
   }
 }
 
-async function send(text) {
+async function send(text, displayText = text) {
   if (busy || !text.trim()) return
   busy = true
   action?.remove()
+  for (const button of choiceButtons) button.disabled = true
+  choiceButtons = []
   byId('send').disabled = true
   byId('review').disabled = true
   byId('new-chat').disabled = true
@@ -154,7 +157,7 @@ async function send(text) {
   byId('welcome').hidden = true
   box.value = ''
   const user = element('article', 'message user')
-  user.append(element('p', '', text))
+  user.append(element('p', '', displayText))
   const genie = element('article', 'message assistant')
   const trace = element('div', 'trace')
   const reply = element('p', '', 'Thinking…')
@@ -184,6 +187,26 @@ async function send(text) {
           const symbol = { running: '◌', complete: '✓', failed: '!' }[data.phase]
           chip.textContent = `${symbol} ${label}${data.summary ? ` · ${data.summary}` : ''}`
         }
+      }
+      if (name === 'options') {
+        const options = element('ul', 'dish-options')
+        options.setAttribute('aria-label', 'Dishes that match your search')
+        for (const [index, dish] of data.options.entries()) {
+          const option = element('li', 'dish-option')
+          const label = element('div', 'dish-option-label')
+          const name = data.quantity > 1 ? `${data.quantity} × ${dish.name}` : dish.name
+          label.append(element('strong', '', `${index + 1}. ${name}`),
+            element('small', '', `${dish.restaurant} · ${dish.eta} min · ★ ${dish.rating.toFixed(1)}`))
+          const price = element('span', 'dish-option-price', `₹${dish.total.toLocaleString('en-IN')}`)
+          const button = element('button', 'dish-select', data.replacement ? 'Swap' : 'Add')
+          button.type = 'button'
+          button.setAttribute('aria-label', `${data.replacement ? 'Swap to' : 'Add'} ${dish.name}`)
+          button.addEventListener('click', () => send(`Option ${index + 1}`, `${data.replacement ? 'Swap to' : 'Add'} ${name}`))
+          choiceButtons.push(button)
+          option.append(label, price, button)
+          options.append(option)
+        }
+        genie.append(options)
       }
       if (name === 'cart') renderCart(data)
       if (name === 'order') trackOrder(data, genie)

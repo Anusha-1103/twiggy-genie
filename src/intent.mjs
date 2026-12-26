@@ -71,8 +71,11 @@ export function parseIntent(message, context) {
   }
   if (/\b(?:show|view|open|what is in|what.s in|check)\b.*\bcart\b/.test(text)) return { action: 'cart' }
   if (/^remove\b/.test(text)) return { action: 'remove', target: text.replace(/^remove (?:the )?/, '').replace(/ from (?:my |the )?cart$/, '') }
+  const ordering = /^(?:please )?(?:order|get me|add|give me|i want(?! to (?:see|browse|compare)))\b/.test(text)
+  const browsing = !ordering && (/\b(?:show me|what about|suggest|options?|which|kya hai|compare)\b/.test(text) ||
+    /^(?:search|browse|look for)\b/.test(text))
   const spicier = /\b(spicier|more spicy)\b/.test(text) && !/\b(?:don['’]t|do not|not)\b/.test(text)
-  if ((spicier || /\b(swap|replace|less spicy)\b/.test(text)) && (context.hasCart || /swap|replace/.test(text))) {
+  if (!browsing && ((spicier || /\b(swap|replace|less spicy)\b/.test(text)) && (context.hasCart || /swap|replace/.test(text)))) {
     const target = text.match(/(?:swap|replace) (?:the )?(.+?) (?:for|with) /)?.[1]
     const replacement = text.match(/(?:for|with) (.+)$/)?.[1]
     if (replacement && dishesIn(replacement)) filters.query = dishesIn(replacement)
@@ -83,6 +86,12 @@ export function parseIntent(message, context) {
   }
   const query = dishesIn(text)
   if (query) filters.query = query
+  const shortCuisine = filters.cuisine && text.startsWith(cuisine) && !query
+  const newBudget = filters.max_total !== undefined && !query && !filters.cuisine && !filters.restaurant &&
+    !/\b(order|get me|add|give me|something|lunch|dinner|breakfast|snack)\b/.test(text)
+  if (browsing || (!ordering && (shortCuisine || newBudget))) return { action: 'browse', filters, quantity, vegan }
+  if (!ordering && exclusions.length && !filters.diet && !query && !cuisine && !restaurant &&
+    !/\b(lunch|dinner|breakfast|snack|something)\b/.test(text)) return { action: 'browse', filters, quantity }
   if (Object.keys(filters).length || /\b(lunch|dinner|breakfast|snack)\b/.test(text)) {
     return { action: 'find', filters, quantity, vegan }
   }
