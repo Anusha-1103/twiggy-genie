@@ -276,7 +276,7 @@ test('tracking allows three streams and closes revoked and expired sessions', as
 })
 
 test('permissions policy allows own location and HSTS is enabled only for HTTPS deployments', async (t) => {
-  const local = await request('/', { method: 'GET' })
+  const local = await request('/', { method: 'GET', headers: { 'X-Forwarded-Proto': 'https' } })
   assert.equal(local.headers.get('permissions-policy'), 'geolocation=(self), microphone=(), camera=()')
   assert.equal(local.headers.get('strict-transport-security'), null)
   const hosted = await startServer({ dbPath: ':memory:', port: 0, planner: {}, publicHttps: true })
@@ -367,4 +367,42 @@ test('one diner can take fifteen browsing turns within internal MCP and chat lim
     assert.equal(result.status, 200)
     assert.match(await result.text(), /"outcome":"options"/)
   }
+})
+
+test('one trusted reverse proxy keeps login limits separate for different clients', async (t) => {
+  const now = Date.now()
+  const proxied = await startServer({ dbPath: ':memory:', port: 0, planner: {}, trustProxy: 1, now: () => now })
+  t.after(() => proxied.close())
+  const body = { email: 'proxy-login@example.test', password, profile }
+  const signup = await request('/api/auth/signup', { body, url: proxied.url })
+  assert.equal(signup.status, 201)
+  assert.equal((await request('/api/profile', {
+    url: proxied.url, method: 'GET', token: (await signup.json()).token,
+    headers: { 'X-Forwarded-Proto': 'https' },
+  })).headers.get('strict-transport-security'), 'max-age=31536000')
+
+  const loginFrom = (ip) => request('/api/auth/login', { url: proxied.url, body,
+    headers: { 'X-Forwarded-For': ip, 'X-Forwarded-Proto': 'https' } })
+  for (let i = 1; i <= 25; i++) {
+    const result = await loginFrom(`192.0.2.${i}`)
+    assert.equal(result.status, 200)
+    await result.text()
+  }
+  for (let i = 1; i <= 20; i++) {
+    const result = await loginFrom('198.51.100.10')
+    assert.equal(result.status, 200)
+    await result.text()
+  }
+  assertRateLimited(await loginFrom('198.51.100.10'), 60)
+})
+
+test('server uses the listener address for its internal MCP connection', async (t) => {
+  const bound = await startServer({ dbPath: ':memory:', port: 0, host: '::1', allowEval: true, planner: {} })
+  t.after(() => bound.close())
+  assert.equal(new URL(bound.url).hostname, '[::1]')
+  const issue = await request('/api/eval/token', { url: bound.url, body: profile })
+  assert.equal(issue.status, 200)
+  const { token } = await issue.json()
+  const chat = await request('/api/chat', { url: bound.url, token, body: { message: 'show me dosa options' } })
+  assert.match(await chat.text(), /"outcome":"options"/)
 })

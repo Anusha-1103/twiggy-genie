@@ -46,6 +46,8 @@ function limitRequests(max, now, keyFor = (req) => req.ip) {
 
 export async function startServer(options = {}) {
   const now = options.now ?? Date.now
+  const proxyHops = Number(options.trustProxy ?? process.env.TRUST_PROXY ?? 0)
+  if (!Number.isSafeInteger(proxyHops) || proxyHops < 0) throw new Error('TRUST_PROXY must be a nonnegative integer.')
   const llmDailyLimit = Number(options.llmDailyLimit ?? process.env.LLM_DAILY_LIMIT ?? 100)
   if (!Number.isSafeInteger(llmDailyLimit) || llmDailyLimit < 0) throw new Error('LLM_DAILY_LIMIT must be a nonnegative integer.')
   const publicHttps = options.publicHttps ?? process.env.PUBLIC_HTTPS === 'true'
@@ -76,6 +78,7 @@ export async function startServer(options = {}) {
   let internalUrl
 
   app.disable('x-powered-by')
+  app.set('trust proxy', proxyHops || false)
   app.use((req, res, next) => {
     res.set({
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
@@ -238,13 +241,16 @@ export async function startServer(options = {}) {
     return res.status(500).json({ code: 'SERVER_ERROR', message: 'Twiggy encountered a server error.' })
   })
 
-  const host = options.host ?? process.env.HOST ?? '127.0.0.1'
+  const host = options.host ?? process.env.HOST ?? process.env.IP ?? '127.0.0.1'
   const port = options.port ?? Number(process.env.PORT ?? 3000)
   const server = await new Promise((resolve, reject) => {
     const listener = app.listen(port, host, () => resolve(listener))
     listener.once('error', reject)
   })
-  internalUrl = new URL(`http://127.0.0.1:${server.address().port}`)
+  const { address, family, port: boundPort } = server.address()
+  const internalHost = family === 'IPv6' ? `[${address === '::' ? '::1' : address}]` :
+    address === '0.0.0.0' ? '127.0.0.1' : address
+  internalUrl = new URL(`http://${internalHost}:${boundPort}`)
   const cleanup = setInterval(() => {
     const time = now()
     for (const [id, state] of states) if (!active.has(id) && time - state.updated > 1800000) states.delete(id)

@@ -87,6 +87,17 @@ For direct REST calls, send the same JSON arguments and bearer header to `POST /
 
 **Live demo and MCP URL** — Pending deployment.
 
+### Free hosting with alwaysdata
+
+A Free Node.js site uses the account’s `alwaysdata.net` address and persistent files. In the site’s **Advanced** settings, set **Idle time** to `0` to disable the inactivity shutdown. The provider can still interrupt the site for maintenance. [Free plan](https://www.alwaysdata.com/en/offers/) · [Idle settings](https://help.alwaysdata.com/en/docs/web-hosting/sites/misc/)
+
+1. Check out the verified release and run `npm ci --omit=dev` and `npm run data` from the project directory using Node.js 22 or later.
+2. Create a **Node.js** site. Use `node /home/ACCOUNT/twiggy-genie/src/server.mjs` as the startup command. The app uses the site’s assigned `IP` or `HOST` and `PORT`. Set `DB_PATH` to an absolute path such as `/home/ACCOUNT/twiggy-data/twiggy.sqlite`, separately from the checkout, and set `ENABLE_EVAL_TOKENS=true`. [Node.js site setup](https://help.alwaysdata.com/en/docs/web-hosting/languages/nodejs/configuration/)
+3. Set `TRUST_PROXY=1` for the managed site. The published reverse proxy replaces the forwarded client IP and protocol. Leave the setting at `0` for a direct local listener. [alwaysdata HTTP stack](https://help.alwaysdata.com/en/docs/web-hosting/sites/http-stack/)
+4. Verify the public health route, browse and place a simulated order, and verify account and order data after a restart. For updates, deploy a tested commit and restart the same site. The hostname and database path stay the same. [Site restarts](https://help.alwaysdata.com/en/docs/web-hosting/sites/restart-a-site/)
+
+### Docker deployment
+
 Host one Node service on a platform that supports an always-running HTTP process and a writable persistent disk. Serve the web app and MCP endpoint from the same HTTPS origin.
 
 ```sh
