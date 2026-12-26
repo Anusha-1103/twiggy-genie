@@ -25,6 +25,8 @@ const replies = {
   honey: [' I can’t check for honey from the menu labels.', ' Menu ke labels se shahad check nahi kar sakta.', ' मेनू के लेबल से शहद की पुष्टि नहीं हो सकती।'],
   updatedBill: ['The cart changed. Here’s a fresh bill. ', 'Cart badal gaya. Yeh naya bill hai. ', 'कार्ट बदल गया। यह नया बिल है। '],
   expiredBill: ['The previous bill expired or the cart changed. Here’s a fresh bill. ', 'Pichhla bill expire hua ya cart badla. Yeh naya bill hai. ', 'पिछला बिल समाप्त हो गया या कार्ट बदला है। यह नया बिल है। '],
+  noUsual: ['I don’t see any past orders for that request. What would you like to try?', 'Is request ke liye koi purana order nahi mila. Aapko kya chahiye?', 'इस अनुरोध के लिए कोई पुराना ऑर्डर नहीं मिला। आप क्या आज़माना चाहेंगे?'],
+  blockedUsual: ['Your usual conflicts with your current diet or allergies. What else would you like?', 'Aapki usual dish diet ya allergy se match nahi karti. Kya aur chahiye?', 'आपका पसंदीदा व्यंजन मौजूदा आहार या एलर्जी से मेल नहीं खाता। आप और क्या चाहेंगे?'],
   uncertainOrder: ['I couldn’t verify the order. Check tracking before trying again.', 'Order confirm nahi hua. Dobara try karne se pehle tracking dekhiye.', 'ऑर्डर की पुष्टि नहीं हो सकी। दोबारा कोशिश से पहले उसकी स्थिति देखें।'],
   placed: ['Order placed for {total}. You can track it here. Your order ID is {id}.', 'Demo order {total} ka place ho gaya. Order ID {id} hai.', '{total} का डेमो ऑर्डर दर्ज हो गया। ऑर्डर आईडी {id} है।'],
   decline: ['Your cart is still here. Tell me what you’d like to change.', 'Cart yahin hai. Kya badalna chahiye?', 'आपका कार्ट यहीं है। आप क्या बदलना चाहेंगे?'],

@@ -250,6 +250,10 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
         .get(id, digest(confirmationId))
       return order ? readOrder(id, order.id) : null
     },
+    recentOrders(id, limit = 20) {
+      return db.prepare('SELECT id FROM orders WHERE user_id = ? AND cancelled = 0 ORDER BY created DESC, rowid DESC LIMIT ?')
+        .all(id, limit).map((order) => readOrder(id, order.id))
+    },
     activeOrder(id) {
       const candidate = db.prepare('SELECT id FROM orders WHERE user_id = ? AND cancelled = 0 ORDER BY created DESC, rowid DESC LIMIT 1').get(id)
       if (!candidate) return null

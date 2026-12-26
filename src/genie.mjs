@@ -24,7 +24,7 @@ function plannerText(message, address) {
     .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|(?<![\w-])[\w-]{43}(?![\w-])/gi, '[id]')
 }
 
-export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy, orderForConfirmation }) {
+export async function runTurn({ message, user, state, client, emit, planner, allergy, rememberAllergy, orderForConfirmation, recentOrders }) {
   let usage = emptyUsage
   let note = ''
   const text = message.trim()
@@ -212,6 +212,28 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     }
     if (/^(?:preview|review|checkout|check out)(?: my| the)?(?: cart| order)?[.!]?$/i.test(text)) {
       return await preview(state.lastFilters)
+    }
+
+    const usual = selection.match(/^my usual(?: from (.+))?$/)
+    if (usual && recentOrders) {
+      const frequency = new Map()
+      for (const order of recentOrders()) {
+        for (const item of order.items) {
+          if (usual[1] && normalize(item.restaurant_name) !== usual[1]) continue
+          const prior = frequency.get(item.id)
+          frequency.set(item.id, { id: item.id, count: (prior?.count ?? 0) + 1 })
+        }
+      }
+      // The map is ordered by recency and sort preserves that order for ties.
+      const favorite = [...frequency.values()].sort((a, b) => b.count - a.count)[0]
+      if (!favorite) return say(words('noUsual'), 'clarify')
+      try {
+        await call('add_to_cart', { dish_id: favorite.id })
+      } catch (error) {
+        if (error instanceof AppError && error.code === 'UNSAFE_DISH') return say(words('blockedUsual'), 'rejected')
+        throw error
+      }
+      return await preview()
     }
 
     const cart = await call('view_cart')
