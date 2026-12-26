@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { profile as profileSchema } from './schemas.mjs'
 import { allergenKeys, dishes, restaurants, restaurantById, dishById, safeDish, deliveryEta, normalize, stricterDiet } from './catalog.mjs'
 import { AppError, clearChatRules, digest, opaque, readChatRules, saveChatRules, transaction } from './store.mjs'
 
@@ -55,7 +56,7 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
     })
     return { items, total: items.reduce((sum, item) => sum + Math.round(item.line_total * 100), 0) / 100,
       eta_minutes: items.length ? Math.max(...items.map((item) => item.eta_minutes)) : null,
-      version: cart.version, currency: 'INR',
+      version: cart.version, currency: 'INR', ...(profile.address ? { address: profile.address } : {}),
       ...(items.length && (profile.allergens.length || cart.constraints.allergens?.length)
         ? { allergen_notice: allergenNotice } : {}) }
   }
@@ -121,6 +122,19 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
 
   return {
     profile: (id) => getUser(id).account,
+    updateProfile(id, changes) {
+      return transaction(db, () => {
+        const { account, cart } = getUser(id)
+        const next = { ...account, ...changes }
+        if ((next.address !== account.address || next.city !== account.city) && !Object.hasOwn(changes, 'coordinates')) {
+          delete next.coordinates
+        }
+        const validated = profileSchema.parse({ ...next, address: next.address ?? undefined, coordinates: next.coordinates ?? undefined })
+        db.prepare('UPDATE users SET profile = ? WHERE id = ?').run(JSON.stringify(validated), id)
+        saveCart(id, { ...cart, version: cart.version + 1 })
+        return validated
+      })
+    },
     cartAllergy(id) {
       const { cart, chat } = getUser(id)
       return { ...chat, pending: Boolean(cart.constraints.allergy_pending) }
@@ -226,7 +240,7 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
         }
         const orderId = randomUUID()
         db.prepare('INSERT INTO orders (id, user_id, created, snapshot) VALUES (?, ?, ?, ?)')
-          .run(orderId, id, now(), JSON.stringify({ items: summary.items, total: summary.total, eta_minutes: summary.eta_minutes }))
+          .run(orderId, id, now(), JSON.stringify({ items: summary.items, total: summary.total, eta_minutes: summary.eta_minutes, address: summary.address }))
         saveCart(id, { items: [], constraints: {}, version: cart.version + 1 })
         return readOrder(id, orderId)
       })

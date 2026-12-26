@@ -406,3 +406,42 @@ test('server uses the listener address for its internal MCP connection', async (
   const chat = await request('/api/chat', { url: bound.url, token, body: { message: 'show me dosa options' } })
   assert.match(await chat.text(), /"outcome":"options"/)
 })
+
+test('MCP preflight is public for allowed origins and refuses all other origins', async (t) => {
+  const origin = 'https://inspector.example.test'
+  const browser = await startServer({ dbPath: ':memory:', port: 0, planner: {}, allowEval: true, publicOrigins: [origin] })
+  t.after(() => browser.close())
+  const preflight = (origin) => request('/mcp', { url: browser.url, method: 'OPTIONS',
+    headers: { Origin: origin, 'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'authorization,content-type,mcp-protocol-version' } })
+  const allowed = await preflight(origin)
+  assert.equal(allowed.status, 204)
+  assert.equal(allowed.headers.get('access-control-allow-origin'), origin)
+  assert.match(allowed.headers.get('access-control-allow-headers'), /authorization/i)
+  assert.match(allowed.headers.get('access-control-expose-headers'), /mcp-session-id/i)
+  assert.equal((await preflight('https://unapproved.example.test')).status, 403)
+})
+
+test('editing a guest profile invalidates the prior checkout and preserves the address on a placed order', async (t) => {
+  const token = await temporary()
+  const mcp = await connectMcp(instance.url + '/mcp', token)
+  t.after(() => mcp.close())
+  const first = (await mcp.call('search_restaurants', { allergens: [] })).restaurants.flatMap((r) => r.dishes)
+    .find((dish) => dish.allergens.includes('dairy') && dish.price <= 500)
+  assert.ok(first)
+  await mcp.call('add_to_cart', { dish_id: first.id })
+  const bill = await mcp.call('preview_order')
+  const changed = await request('/api/profile', { token, method: 'PUT', body: { allergens: ['dairy'], address: '42 Test Avenue' } })
+  assert.equal(changed.status, 200)
+  assert.equal((await changed.json()).budget, 500)
+  await assert.rejects(mcp.call('place_order', { confirmation_id: bill.confirmation_id }), { code: 'INVALID_CONFIRMATION' })
+  await assert.rejects(mcp.call('preview_order'), { code: 'UNSAFE_DISH' })
+  await mcp.call('add_to_cart', { dish_id: first.id, quantity: 0, mode: 'set' })
+  const dish = (await mcp.call('search_restaurants')).restaurants.flatMap((r) => r.dishes).find((item) => item.price <= 500)
+  await mcp.call('add_to_cart', { dish_id: dish.id })
+  const next = await mcp.call('preview_order')
+  assert.equal(next.address, '42 Test Avenue')
+  const placed = await mcp.call('place_order', { confirmation_id: next.confirmation_id })
+  assert.equal((await request('/api/profile', { token, method: 'PUT', body: { address: '52 New Avenue' } })).status, 200)
+  assert.equal((await mcp.call('track_order', { order_id: placed.order_id })).address, '42 Test Avenue')
+})

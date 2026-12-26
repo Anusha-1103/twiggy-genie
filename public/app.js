@@ -5,6 +5,8 @@ const box = byId('message')
 const dialog = byId('account-dialog')
 const authForm = byId('auth-form')
 const deleteForm = byId('delete-account-form')
+const profileForm = byId('edit-profile-form')
+let activeProfile
 let token = sessionStorage.getItem('twiggy-token')
 let guest = sessionStorage.getItem('twiggy-guest') !== 'false'
 let mode = 'signup'
@@ -52,7 +54,7 @@ function useToken(value, isGuest) {
 
 async function refresh() {
   if (!token) return
-  const profile = await (await request('/api/profile')).json()
+  const profile = activeProfile = await (await request('/api/profile')).json()
   const city = profile.city
   byId('city-label').textContent = city
   byId('account-city').textContent = city
@@ -120,7 +122,7 @@ async function readEvents(response, handle) {
 }
 
 function renderOrder(order) {
-  if (orderElement) orderElement.textContent = `Order ${order.order_id.slice(0, 8)} · ${order.status.replaceAll('_', ' ').toLowerCase()}`
+  if (orderElement) orderElement.textContent = `Order ${order.order_id.slice(0, 8)} · ${order.status.replaceAll('_', ' ').toLowerCase()}${order.address ? ` · Deliver to ${order.address}` : ''}`
 }
 
 function trackOrder(order, parent) {
@@ -303,15 +305,57 @@ byId('new-chat').addEventListener('click', async () => {
   }
 })
 
-byId('account').addEventListener('click', () => {
+function renderAccountView() {
   authForm.hidden = Boolean(token && !guest)
-  byId('profile-view').hidden = !token || guest
+  byId('guest-preferences').hidden = Boolean(token)
+  byId('profile-view').hidden = !token
+  byId('logout-all').hidden = guest
+  byId('show-delete-account').hidden = guest
   if (!authForm.hidden) authMode('signup')
+}
+
+byId('account').addEventListener('click', () => {
+  renderAccountView()
   dialog.showModal()
+})
+byId('guest-preferences').addEventListener('click', async () => {
+  try {
+    await startGuest()
+    renderAccountView()
+    byId('edit-profile').click()
+  } catch (error) { byId('auth-error').textContent = error.message }
+})
+byId('edit-profile').addEventListener('click', () => {
+  if (!activeProfile) return
+  for (const key of ['address', 'city', 'diet', 'budget']) profileForm.elements[key].value = activeProfile[key] ?? ''
+  profileForm.elements.allergens.value = activeProfile.allergens.join(', ')
+  profileForm.hidden = false
+  profileForm.elements.address.focus()
+})
+profileForm.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const data = new FormData(profileForm)
+  const submit = byId('save-profile')
+  const message = byId('account-error')
+  submit.disabled = true
+  message.textContent = ''
+  try {
+    await request('/api/profile', { method: 'PUT', body: {
+      address: data.get('address').trim() || null, city: data.get('city'), diet: data.get('diet'),
+      budget: Number(data.get('budget')), allergens: data.get('allergens').split(',').map((value) => value.trim()).filter(Boolean),
+    } })
+    action?.remove()
+    for (const button of choiceButtons) button.disabled = true
+    choiceButtons = []
+    profileForm.hidden = true
+    await refresh()
+  } catch (error) { message.textContent = error.message }
+  finally { submit.disabled = false }
 })
 byId('close-account').addEventListener('click', () => dialog.close())
 dialog.addEventListener('close', () => {
   showDeleteAccount(false)
+  profileForm.hidden = true
   byId('account-error').textContent = ''
 })
 for (const tab of dialog.querySelectorAll('[data-mode]')) tab.addEventListener('click', () => authMode(tab.dataset.mode))
@@ -393,5 +437,6 @@ for (const city of cities) {
   const option = element('option', '', city)
   option.value = city
   cityPicker.append(option)
+  byId('edit-city-select').append(option.cloneNode(true))
 }
 await refresh().catch(() => useToken(null, true))

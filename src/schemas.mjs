@@ -10,6 +10,9 @@ export const profile = z.object({
   diet, allergens: allergens.transform(cleanProfileAllergens), city: z.enum(Object.keys(cities)), budget: money.default(500),
   address: z.string().trim().min(4).max(300).optional(), coordinates: coordinates.optional(),
 })
+export const profileChanges = profile.extend({
+  budget: money, address: profile.shape.address.nullable(), coordinates: coordinates.nullable(),
+}).partial().strict()
 export const credentials = z.object({
   email: z.email().max(254).transform((value) => value.toLowerCase()), password: z.string().min(8).max(128),
 })
@@ -42,11 +45,11 @@ const allergenNotice = z.string().optional()
 const line = resultDish.extend({ quantity: z.number().int(), line_total: z.number(), restaurant_name: z.string() })
 export const cart = z.object({
   items: z.array(line), total: z.number(), eta_minutes: z.number().nullable(),
-  version: z.number(), currency: z.literal('INR'), allergen_notice: allergenNotice,
+  version: z.number(), currency: z.literal('INR'), allergen_notice: allergenNotice, address: z.string().optional(),
 })
 const order = z.object({
   order_id: id, status: z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']),
-  placed_at: z.string(), total: z.number(), items: z.array(line), eta_minutes: z.number().nullable(),
+  placed_at: z.string(), total: z.number(), items: z.array(line), eta_minutes: z.number().nullable(), address: z.string().optional(),
 })
 
 export const definitions = {

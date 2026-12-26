@@ -127,7 +127,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     return { ...limits, allergens: additional?.length ? additional : undefined, diet: extraDiet }
   }
   function billFacts(cart) {
-    return { items: describeItems(cart), total: money(cart.total), eta: cart.eta_minutes, notice: notice(cart) }
+    return { items: describeItems(cart), total: money(cart.total), eta: cart.eta_minutes, notice: notice(cart) + (cart.address ? words('address', { address: cart.address }) : '') }
   }
   async function preview(filters = {}, intro = '') {
     const result = await call('preview_order', cartRules(filters))

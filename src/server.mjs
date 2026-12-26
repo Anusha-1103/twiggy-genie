@@ -5,7 +5,7 @@ import { cities, dishes, restaurants } from './catalog.mjs'
 import { makeCommerce } from './commerce.mjs'
 import { connectMcp, handleMcp } from './mcp.mjs'
 import { runTurn } from './genie.mjs'
-import { credentials, definitions, profile } from './schemas.mjs'
+import { credentials, definitions, profile, profileChanges } from './schemas.mjs'
 import {
   AppError, authenticate, createEvalUser, deleteAccount, digest, login, openStore, reserveModelCall, signup, sweepExpiredAccounts,
 } from './store.mjs'
@@ -68,7 +68,7 @@ export async function startServer(options = {}) {
     }),
     reserveCall: () => reserveModelCall(db, llmDailyLimit, now()),
   }
-  const allowedOrigins = new Set((process.env.PUBLIC_ORIGINS ?? '').split(',').filter(Boolean))
+  const allowedOrigins = new Set(options.publicOrigins ?? (process.env.PUBLIC_ORIGINS ?? '').split(',').map((value) => value.trim()).filter(Boolean))
   const userKey = (req) => req.userId
   const authLimit = limitRequests(20, now)
   const evalLimit = limitRequests(150, now)
@@ -132,6 +132,12 @@ export async function startServer(options = {}) {
   })
   if (allowEval) app.post('/api/eval/token', evalLimit, (req, res) => res.json(createEvalUser(db, profile.parse(req.body), now())))
   app.get('/api/profile', auth, (req, res) => res.json(commerce.profile(req.userId)))
+  app.put('/api/profile', auth, (req, res) => {
+    if (active.has(req.userId)) throw new AppError('CHAT_BUSY', 'Wait for Genie to finish before editing your delivery details.', 409)
+    const result = commerce.updateProfile(req.userId, profileChanges.parse(req.body))
+    states.delete(req.userId)
+    res.json(result)
+  })
 
   for (const [tool, definition] of Object.entries(definitions)) {
     app.post(`/api/commerce/${tool}`, auth, commerceLimit, (req, res) => {
@@ -140,8 +146,18 @@ export async function startServer(options = {}) {
   }
   app.all('/mcp', (req, res, next) => {
     const origin = req.get('origin')
-    if (origin && !allowedOrigins.has(origin) && origin !== internalUrl?.origin) {
-      throw new AppError('BAD_ORIGIN', 'This request origin is not allowed.', 403)
+    res.vary('Origin')
+    if (origin) {
+      if (!allowedOrigins.has(origin) && origin !== internalUrl?.origin) {
+        throw new AppError('BAD_ORIGIN', 'This request origin is not allowed.', 403)
+      }
+      res.set({
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type, MCP-Protocol-Version, MCP-Session-Id, Last-Event-ID',
+        'Access-Control-Expose-Headers': 'MCP-Session-Id, Retry-After',
+      })
+      if (req.method === 'OPTIONS') return res.status(204).end()
     }
     next()
   }, auth, mcpLimit, (req, res) => handleMcp(req, res, commerce))

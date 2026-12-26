@@ -20,6 +20,7 @@ const replies = {
   threshold: ['₹2,000', '₹2,000', '₹2,000'],
   bothThresholds: ['₹2,000 and your default budget', '₹2,000 aur aapka aam budget', '₹2,000 और आपका सामान्य बजट'],
   defaultBudget: ['your {total} default budget', 'aapka {total} ka aam budget', 'आपका {total} का सामान्य बजट'],
+  address: [' Delivery address: {address}.', ' Delivery address: {address}.', ' डिलीवरी का पता: {address}।'],
   traceNotice: [" Based on the menu's allergen labels. We can't check for traces from the kitchen.", ' Yeh menu ke allergy labels par hai. Kitchen mein traces check nahi kar sakte.', ' यह मेनू के एलर्जी लेबल पर आधारित है। रसोई में अंशों की जाँच संभव नहीं है।'],
   honey: [' I can’t check for honey from the menu labels.', ' Menu ke labels se shahad check nahi kar sakta.', ' मेनू के लेबल से शहद की पुष्टि नहीं हो सकती।'],
   updatedBill: ['The cart changed. Here’s a fresh bill. ', 'Cart badal gaya. Yeh naya bill hai. ', 'कार्ट बदल गया। यह नया बिल है। '],
