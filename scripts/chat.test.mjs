@@ -54,6 +54,34 @@ async function previewCuisines(say, message) {
   return [first, preview]
 }
 
+for (const [question, expected] of [
+  ['is it spicy?', (dish) => new RegExp(`spice level ${dish.spice_level} out of 5`, 'i')],
+  ['does it have dairy?', (dish) => new RegExp(`${dish.allergens.includes('dairy') ? 'lists dairy' : 'doesn.t list dairy'}.*traces from the kitchen`, 'i')],
+  ['does it have onion?', () => /menu doesn.t list onion/i],
+  ['how long will it take?', (dish) => new RegExp(`${dish.eta_minutes} minutes`, 'i')],
+  ['is it veg?', () => /(?:menu|label).*vegetarian/i],
+  ['does that contain dairy?', () => /dairy.*traces from the kitchen/i],
+]) {
+  test(`Step B: ${question} reads the bill without changing it`, async (t) => {
+    const { say, mcp } = await chatUser(t, { diet: 'nonveg' })
+    assert.equal((await say('dosa')).outcome, 'preview')
+    const cart = await mcp.call('view_cart')
+    assert.equal(cart.items.length, 1)
+    const [dosa] = cart.items
+    const answer = await say(question)
+    assert.match(answer.text, expected(dosa))
+    assert.match(answer.text, /shall I (?:place|order)/i)
+    assert.deepEqual(answer.calls, ['view_cart'])
+    assert.deepEqual(await mcp.call('view_cart'), cart)
+    assert.deepEqual(answer.orders, [])
+    const order = await say('yes')
+    assert.equal(order.outcome, 'placed')
+    assert.deepEqual(order.orders[0].items, [dosa])
+    const meat = await mcp.call('search_restaurants', { query: 'chicken' })
+    assert.ok(meat.restaurants.some((restaurant) => restaurant.dishes.some((dish) => dish.veg_type === 'nonveg')))
+  })
+}
+
 function noDairy(...turns) {
   for (const snapshot of turns.flatMap((turn) => [...turn.carts, ...turn.orders])) {
     for (const item of snapshot.items) assert.ok(!item.allergens.includes('dairy'), `${item.name} contains dairy`)

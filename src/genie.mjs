@@ -1,6 +1,6 @@
 import { AppError } from './store.mjs'
 import { allergenKeys, hasAllergenTag, normalize, restaurantById, safeDish, stricterDiet } from './catalog.mjs'
-import { parseIntent, planIntent } from './intent.mjs'
+import { parseIntent, planIntent, readCartQuestion } from './intent.mjs'
 import { safeQuestion } from './reply-guard.mjs'
 import { examplePrompts, mealTimePrompts, reply as renderReply } from './replies.mjs'
 import { detectLanguage, readAllergenNotice, readDiet, readReply } from './language.mjs'
@@ -75,21 +75,27 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     ['clarify', /^(?:i['’]m|i am) hungry$/],
   ].find(([, pattern]) => pattern.test(selection))?.[0]
   if (smallTalk) return { text: words(smallTalk), outcome: 'small_talk', usage }
-  const factQuestion = selection.match(/^(?:is it spicy|does it (?:have|contain) (.+)|how long (?:will it take|for delivery)|why did you pick this)$/)
+  const factQuestion = readCartQuestion(selection)
   if (factQuestion) {
     try {
       const cart = await call('view_cart')
       const dish = cart.items.length === 1 ? cart.items[0] : undefined
       let answer
-      if (selection.startsWith('how long') && cart.items.length) answer = words('eta', { eta: cart.eta_minutes })
+      if (factQuestion.kind === 'eta' && cart.items.length) answer = words('eta', { eta: cart.eta_minutes })
       else if (!dish) answer = words('factsEmpty')
-      else if (factQuestion[1]) {
-        const known = allergenKeys(factQuestion[1])
-        answer = known.some((key) => !hasAllergenTag(key)) ? words('cannotVerify', { ingredient: factQuestion[1] }) :
-          words(known.some((key) => dish.allergens.includes(key) || (key === 'fish' && /\bfish\b/i.test(dish.name))) ?
-            'hasAllergen' : 'noListedAllergen', { dish: dish.name, allergen: factQuestion[1], notice: words('traceNotice').trim() })
-      } else answer = selection === 'is it spicy' ? words('spice', { dish: dish.name, level: dish.spice_level }) :
-        words('reason', { dish: dish.name, rating: dish.rating, eta: dish.eta_minutes })
+      else if (factQuestion.kind === 'ingredient') {
+        const known = allergenKeys(factQuestion.ingredient)
+        const listed = known.some((key) => dish.allergens.includes(key) || (key === 'fish' && /\bfish\b/i.test(dish.name)))
+        const kind = listed ? 'hasAllergen' : known.every(hasAllergenTag) ? 'noListedAllergen' : 'untaggedIngredient'
+        answer = words(kind, { dish: dish.name, allergen: factQuestion.ingredient, notice: words('traceNotice').trim() })
+      } else if (factQuestion.kind === 'spice') answer = words('spice', { dish: dish.name, level: dish.spice_level })
+      else if (factQuestion.kind === 'diet') answer = words(dish.veg_type === 'veg' ? 'menuVeg' : dish.veg_type === 'egg' ? 'menuEgg' : 'menuMeat', { dish: dish.name })
+      else if (factQuestion.kind === 'reason') answer = words('reason', { dish: dish.name, rating: dish.rating, eta: dish.eta_minutes })
+      else answer = words('unknownFoodFact')
+      if (state.pending && !state.offer && !state.choices) {
+        state.pending.prompted = true
+        answer += words(state.pending.stage === 2 ? 'askPlaceAgain' : 'askPlace')
+      }
       return { text: answer, outcome: 'information', usage }
     } catch (error) {
       if (!(error instanceof AppError)) throw error

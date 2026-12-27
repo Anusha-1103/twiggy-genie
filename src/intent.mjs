@@ -25,6 +25,16 @@ function unlabelledIngredient(text) {
     text.match(/\bno\s+(onions?|garlic|honey)\b/)?.[1]
 }
 
+export function readCartQuestion(text) {
+  const ingredient = /^does (?:it|this|that) (?:have|contain) (.+)$/.exec(text)?.[1]
+  if (ingredient) return { kind: 'ingredient', ingredient }
+  if (/^is (?:it|this|that) spicy$/.test(text)) return { kind: 'spice' }
+  if (/^is (?:it|this|that) (?:veg|vegetarian)$/.test(text)) return { kind: 'diet' }
+  if (/^how long (?:will (?:it|this|that) take|for delivery)$/.test(text)) return { kind: 'eta' }
+  if (text === 'why did you pick this') return { kind: 'reason' }
+  if (/^(?:is|does|can|could|will|was|has|what is) (?:it|this|that)(?:\s|$)/.test(text)) return { kind: 'unknown' }
+}
+
 export function parseIntent(message, context) {
   const text = normalize(message)
   const filters = {}
