@@ -64,6 +64,14 @@ export function readDiet(message) {
   if (/\b(vegetarian|veg)\b/.test(text)) return 'veg'
 }
 
+export function readPersonalDiet(message) {
+  const text = normalize(message)
+  const diet = '(non ?veg(?:etarian)?|vegetarian|veg|jain|eggetarian)'
+  const statement = text.match(new RegExp(`\\b(?:(?:i['’]m|i am|we['’]re|we are) (?:strictly )?(?:an? )?|(?:i|we) (?:only eat|eat only|follow) (?:an? )?)${diet}\\b`))?.[1] ??
+    text.match(new RegExp(`\\b(?:main|mein) ${diet} (?:hoon|hun|hu)\\b`))?.[1]
+  return statement && readDiet(statement)
+}
+
 const amount = '(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)(?!\\d|[,.]\\d)'
 const currency = '(?:₹|rs\\.?|inr)'
 const budgetBefore = new RegExp(

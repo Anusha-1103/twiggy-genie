@@ -88,6 +88,41 @@ function noDairy(...turns) {
   }
 }
 
+test('Step C: veg biryani only restricts that request on a non-vegetarian account', async (t) => {
+  const { say, mcp } = await chatUser(t, { city: 'Mumbai', diet: 'nonveg', budget: 1000 })
+  assert.equal((await say('order veg biryani')).outcome, 'preview')
+  const first = await mcp.call('view_cart')
+  assert.ok(first.items.some((item) => item.veg_type === 'veg' && /biryani/i.test(item.name)))
+  assert.equal((await say('no')).outcome, 'declined')
+  assert.equal((await say('order chicken biryani')).outcome, 'preview')
+  const next = await mcp.call('view_cart')
+  assert.ok(next.items.some((item) => item.veg_type === 'nonveg' && /chicken biryani/i.test(item.name)))
+  assert.deepEqual(await mcp.call('track_order').catch(({ code }) => code), 'ORDER_NOT_FOUND')
+})
+
+for (const declaration of ["I'm vegetarian", 'I only eat veg', 'main veg hoon', 'I am Jain']) {
+  test(`Step C: ${declaration} sets an ongoing diet`, async (t) => {
+    const { say, mcp } = await chatUser(t, { city: 'Mumbai', diet: 'nonveg', budget: 1000 })
+    await say(declaration)
+    await say('order chicken biryani')
+    assert.ok((await mcp.call('view_cart')).items.every((item) => item.veg_type === 'veg'))
+    const search = await mcp.call('search_restaurants')
+    const shares = search.restaurants.flatMap((restaurant) => restaurant.dishes)
+    assert.ok(shares.length > 0)
+    assert.ok(shares.every((dish) => dish.veg_type === 'veg' && (declaration !== 'I am Jain' || dish.jain_friendly)))
+  })
+}
+
+test('Step C: a saved vegetarian diet still applies after a vague all-food request', async (t) => {
+  const { say, mcp } = await chatUser(t, { city: 'Mumbai', diet: 'veg', budget: 1000 })
+  await say('order chicken biryani')
+  assert.ok((await mcp.call('view_cart')).items.every((item) => item.veg_type === 'veg'))
+  await say('I eat everything now')
+  await say('order chicken biryani')
+  assert.ok((await mcp.call('view_cart')).items.every((item) => item.veg_type === 'veg'))
+  assert.deepEqual((await mcp.call('search_restaurants', { query: 'chicken biryani' })).restaurants, [])
+})
+
 async function northIndianOrder(say) {
   const beforeOrder = await previewCuisines(say, 'north indian, no dairy')
   const order = await say('yes')

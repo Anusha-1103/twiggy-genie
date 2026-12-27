@@ -1,9 +1,9 @@
 import { AppError } from './store.mjs'
-import { allergenKeys, hasAllergenTag, normalize, restaurantById, safeDish, stricterDiet } from './catalog.mjs'
+import { allergenKeys, hasAllergenTag, normalize, restaurantById, safeDish } from './catalog.mjs'
 import { parseIntent, planIntent, readCartQuestion } from './intent.mjs'
 import { safeQuestion } from './reply-guard.mjs'
 import { examplePrompts, mealTimePrompts, reply as renderReply } from './replies.mjs'
-import { detectLanguage, readAllergenNotice, readDiet, readReply } from './language.mjs'
+import { detectLanguage, readAllergenNotice, readPersonalDiet, readReply } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
 const money = (amount) => `₹${amount.toLocaleString('en-IN')}`
@@ -125,12 +125,11 @@ export async function runTurn({ message, user, state, client, emit, planner, all
   }
   let chatRules = allergy
   function cartRules(filters) {
-    const { allergens, diet, ...limits } = rules(filters)
+    const { allergens, max_total, max_eta } = rules(filters)
     // Commerce reads the saved chat rules for every tool call. Keep chat
     // declarations out of the separate, explicit cart constraints.
     const additional = allergens?.flatMap(allergenKeys).filter((key) => !chatRules.allergens.includes(key))
-    const extraDiet = stricterDiet(chatRules.diet, diet) === chatRules.diet ? undefined : diet
-    return { ...limits, allergens: additional?.length ? additional : undefined, diet: extraDiet }
+    return { max_total, max_eta, allergens: additional?.length ? additional : undefined }
   }
   function billFacts(cart) {
     return { items: describeItems(cart), total: money(cart.total), eta: cart.eta_minutes, notice: notice(cart) + (cart.address ? words('address', { address: cart.address }) : '') }
@@ -164,7 +163,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     const recoveryAction = pendingAction && ['cart', 'remove', 'track', 'cancel', 'cancel_reference', 'empty_cart'].includes(pendingAction.action)
       ? pendingAction : undefined
     const declared = readAllergenNotice(text, allergy.pending && !recoveryAction)
-    const diet = readDiet(text)
+    const diet = readPersonalDiet(text)
     const waiting = declared.unclear || declared.unknown.length > 0
     if (waiting || declared.known.length || diet) {
       chatRules = rememberAllergy({ allergens: declared.known, diet }, waiting || Boolean(recoveryAction && allergy.pending && !declared.known.length))
@@ -330,13 +329,14 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       !state.lastFilters?.cuisine && !state.lastFilters?.query) {
       return say(words('allergySaved', { allergens: declared.known.join(', ') }), 'clarify')
     }
-    const prior = state.lastFilters ?? {}
+    const prior = { ...state.lastFilters }
+    if (plan.action === 'find' && (filters.query || filters.cuisine || filters.restaurant)) delete prior.diet
     const restrictions = rules({ ...prior, ...filters })
     if (prior.allergens || filters.allergens) {
       restrictions.allergens = [...new Set([...(prior.allergens ?? []), ...(filters.allergens ?? [])])]
     }
     const conflicts = cart.items.filter((line) =>
-      !safeDish(line, user, { ...restrictions, diet: stricterDiet(chatRules.diet, restrictions.diet),
+      !safeDish(line, user, { ...restrictions, diet: chatRules.diet,
         allergens: [...exclusions, ...(restrictions.allergens ?? [])] }))
     if (conflicts.length && cart.items.length > 1 && ['browse', 'find', 'quantity'].includes(plan.action)) {
       return say(words('conflictingCart', { dishes: conflicts.map((line) => line.name).join(', ') }), 'clarify')
