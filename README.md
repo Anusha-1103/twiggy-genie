@@ -110,7 +110,7 @@ Measured locally on **27 December 2026 IST**. The suites start fresh in-memory u
 
 **Automated tests.** 135 passed in the local suite. Coverage includes per-user isolation, incompatible diet and allergen requests, stale and stolen approvals, concurrent approvals, lost checkout replies, booking after restart, browser markup safety, and voice drafts. In a separate local smoke run, 20 concurrent users reached preview in 631 ms wall time. Repeat it with `node --test scripts/reliability.test.mjs`.
 
-**Browser walkthrough.** A keyboard checkout at 360 px reached a simulated order. An over-budget cart change was rejected, a cart edit disabled its old approval, and a refresh restored the conversation. Safari, a physical phone, dedicated screen-reader testing, and live HTTPS voice verification are open.
+**Browser walkthrough.** A keyboard checkout in Chromium at 360 px reached a simulated order without horizontal overflow. The cart drawer moved focus inside, kept Tab within the drawer, and returned focus to the cart button on Escape. The completed bill and placement appeared in the browser’s live region. Contrast for the sampled text and action colors ranged from 4.89:1 to 7.00:1. An over-budget cart change was rejected, a cart edit disabled its old approval, and a refresh restored the conversation. Standalone Chrome, Safari, a physical phone, dedicated screen-reader testing, and live HTTPS voice verification are open.
 
 ### Why six organizer scenarios still miss
 

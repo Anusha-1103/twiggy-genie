@@ -153,7 +153,7 @@ async function changeQuantity(dishId, quantity) {
     syncControls()
     if (changed) {
       if (!byId('review').disabled) byId('review').focus()
-      else if (byId('cart-panel').classList.contains('open')) byId('close-cart').focus()
+      else if (cartPanel.classList.contains('open')) byId('close-cart').focus()
       else box.focus()
     }
   }
@@ -241,6 +241,7 @@ async function send(text, displayText = text) {
   syncControls()
   byId('chat-status').textContent = 'Genie is working. You can draft your next message.'
   byId('cart-status').textContent = ''
+  byId('reply-announcement').textContent = ''
   byId('welcome').hidden = true
   box.value = ''
   const user = element('article', 'message user')
@@ -369,8 +370,19 @@ function clearChat() {
 }
 
 function toggleCart(show) {
-  byId('cart-panel').classList.toggle('open', show)
+  const wasOpen = cartPanel.classList.contains('open')
+  cartPanel.classList.toggle('open', show)
   byId('show-cart').setAttribute('aria-expanded', String(show))
+  for (const section of cartBackground) section.inert = show
+  if (show) {
+    cartPanel.setAttribute('role', 'dialog')
+    cartPanel.setAttribute('aria-modal', 'true')
+    byId('close-cart').focus()
+  } else {
+    cartPanel.removeAttribute('role')
+    cartPanel.removeAttribute('aria-modal')
+    if (wasOpen) (mobileCart.matches ? byId('show-cart') : box).focus()
+  }
 }
 
 function authMode(next) {
@@ -384,6 +396,28 @@ function authMode(next) {
 }
 
 form.addEventListener('submit', (event) => { event.preventDefault(); void send(box.value) })
+const cartPanel = byId('cart-panel')
+const cartBackground = document.querySelectorAll('.sidebar, .chat')
+const mobileCart = window.matchMedia('(max-width: 780px)')
+mobileCart.addEventListener('change', () => {
+  if (!mobileCart.matches && cartPanel.classList.contains('open')) toggleCart(false)
+})
+cartPanel.addEventListener('keydown', (event) => {
+  if (!cartPanel.classList.contains('open')) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    toggleCart(false)
+  } else if (event.key === 'Tab') {
+    const controls = cartPanel.querySelectorAll('button:not(:disabled)')
+    const first = controls[0]
+    const last = controls[controls.length - 1]
+    if (event.target === (event.shiftKey ? first : last)) {
+      event.preventDefault()
+      const next = event.shiftKey ? last : first
+      next.focus()
+    }
+  }
+})
 const speakReply = setupVoice({ mic: byId('microphone'), lang: byId('voice-language'), dictation: byId('dictation'),
   box, read: byId('read-replies'), readLabel: byId('read-replies-label'), status: byId('voice-status') })
 box.addEventListener('keydown', (event) => {
