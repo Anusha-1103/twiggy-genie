@@ -1,0 +1,18 @@
+name: Keep the live demo awake
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check the site every 5 minutes for 55 minutes
+        run: |
+          if [ "$(date -u +%Y%m%d)" -gt 20270201 ]; then echo "Judging is over."; exit 0; fi
+          for i in $(seq 1 12); do
+            curl -fsS --max-time 90 https://twiggy-genie-anusha.onrender.com/api/health || echo "Check $i failed"
+            if [ "$i" -lt 12 ]; then sleep 300; fi
+          done
