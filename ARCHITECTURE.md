@@ -51,7 +51,7 @@ Genie makes its tool requests over HTTP through the official MCP client, even wh
 | “Order one vegetarian dish under ₹180” | Search under the applicable limits, pick an eligible dish, then add and preview. | Updated and awaiting approval |
 | “Make it two” or “less spicy” | Use the current line and retained constraints. Check quantity or replacement before showing a new bill. | Updated only if the operation is allowed |
 | “Yes, but make it two” | Read the edit as the action, then require approval of the resulting bill. | Updated if valid, with a fresh preview |
-| “I’m allergic to peanuts” | Record the restriction, invalidate an incompatible open bill and filter future choices. For an unsupported ingredient, explain the gap and pause checkout. | Prior lines can be inspected or removed. The cart must pass all rules before placement |
+| “I’m allergic to peanuts” | Record the restriction, invalidate the old approval and filter future choices. An unlisted allergen pauses checkout until acknowledged and remains visible on later bills. | Acknowledgement never places an order. Known restrictions still apply. |
 | “My usual” | Count dishes across the user’s latest 20 non-cancelled orders, break ties by recency, and optionally limit to a named restaurant. | Normal safe add and preview |
 | “Is it spicy?” or “Thanks” | Use known facts for a food question or acknowledge small talk. | Existing bill and cart remain valid |
 
@@ -102,7 +102,7 @@ For an external assistant, the server can verify this protocol and the exact pre
 
 ### Validation rules
 
-- **Diet and allergens.** Commerce applies the stricter saved and requested diet. Saved allergens and explicit exclusions are additive. Known aliases normalize to catalogue tags. Unknown allergens block eligible food or checkout until resolved. Labels cannot verify cross-contact in a restaurant.
+- **Diet and allergens.** Commerce enforces the saved profile and chat diet. Genie uses a food description such as “veg biryani” for that search. Known allergens remain additive. Unlisted allergens declared in chat pause discovery and checkout until the diner acknowledges the gap. Acknowledgement invalidates any old bill and leaves a warning on future bills. Unknown allergens on a saved profile still block matching dishes. Labels cannot verify cross-contact in a restaurant.
 - **Budget.** The profile budget supplies the default cart limit. A request can set a different hard limit. An explicit large order can enter review under the large-order path. The higher-cost branch still requires two approvals when the total exceeds the default budget or ₹2,000.
 - **ETA.** Per dish, use the listed prep time plus five minutes for dispatch and the ceiling of 2.4 minutes per straight-line kilometre. The delivery point comes from shared coordinates or the selected city’s center. A multi-item cart uses its slowest line. The selected address is preserved on the confirmed order.
 - **Availability.** Discovery and checkout use the catalogue's opening flags. A closed restaurant cannot fulfil an order. Neither the model nor description text can override these flags.
@@ -156,7 +156,7 @@ Catalogue files are read at startup and retain their source IDs. Descriptions ar
 | Transport failure | Genie uses the user-bound receipt to recover a placement when MCP did not return its response. A new page can reconnect to an active order. |
 | Restart and backups | A running shutdown handler closes streams and the database under a bounded deadline. Daily SQLite snapshots on a persistent disk retain seven copies. [Restore steps](README.md#operations-and-release-status) |
 | Monitoring | Health queries SQLite and reports catalogue counts. JSON request logs include ID, route, status and duration, with tool names, model and token counts for chat. |
-| Deployment shape | The reference design uses a single Node service with persistent storage. HTTPS, the trusted proxy hop count, and CORS origins depend on the selected host. Hosted validation is pending. |
+| Deployment shape | The live demo uses a single Render Free service with HTTPS and ephemeral storage. A restart erases accounts, carts and orders. The same code supports a persistent `DB_PATH` volume in other deployments. |
 
 The simulator uses straight-line distance, static opening flags and accelerated fulfillment. There is no restaurant handoff, payment integration or verified cross-contact data. SQLite persistence and in-process turn state suit the single-instance demo.
 

@@ -4,7 +4,13 @@ Twiggy Genie gives diners two ways to order from Twiggy's catalogue. They can ch
 
 ![Illustrated ordering flow showing a ₹180 budget, a ₹92 Dabeli preview, explicit approval, and the placed order](docs/genie-order-flow.svg)
 
-**India AI submission status** · The commerce API, MCP server and web chat work locally. The public deployment and health monitor are paused. See [architecture](ARCHITECTURE.md) for the design and [results](#verification-and-eval-results) for the measured score and known misses.
+**India AI live demo** · [Open Genie](https://twiggy-genie-anusha.onrender.com) · [Health check](https://twiggy-genie-anusha.onrender.com/api/health) · [MCP endpoint](https://twiggy-genie-anusha.onrender.com/mcp)
+
+The demo runs on Render’s free plan. A restart or deployment erases accounts, carts and orders. Judges can mint a fresh test user at any time using the [test-token instructions](#connect-a-real-mcp-client). See [architecture](ARCHITECTURE.md) for the design and [results](#verification-and-eval-results) for the scores and known misses.
+
+## Try the live demo
+
+Open the live app in a fresh tab and send **order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian**. Review the bill, then say **yes** to place a simulated order. The order card updates through delivery. You can also open **Delivery profile** to sign up with a test email, a password of at least eight characters, and a sample delivery address. [Live Genie](https://twiggy-genie-anusha.onrender.com)
 
 ## Run it locally
 
@@ -16,7 +22,7 @@ npm run data
 npm start
 ```
 
-Open [Genie](http://127.0.0.1:3000). The default SQLite database is `storage/twiggy.sqlite`. For the test login, open **Guest** and sign up with a test email, a password of at least eight characters, and a sample delivery address. The same credentials work on the login tab. Sending a message on the welcome screen can also create a temporary guest profile when eval tokens are enabled.
+Open [local Genie](http://127.0.0.1:3000). The default SQLite database is `storage/twiggy.sqlite`. Sending a message on the welcome screen can create a temporary guest profile when eval tokens are enabled.
 
 `npm run data` verifies the organizer ZIP’s SHA-256 checksum and extracts it into `dataset/twiggy_genie_v1/`. It reuses an existing extracted dataset. Set `TWIGGY_DATA_DIR` to point at another extracted copy. The dataset archive, database, and local credentials stay outside Git. The implementation uses the supplied restaurant and dish IDs, labels, prices and opening flags.
 
@@ -28,6 +34,8 @@ Open [Genie](http://127.0.0.1:3000). The default SQLite database is `storage/twi
 | Pick a dish or say **option 2** | Genie previews the selected dish. The cart shows exactly what the bill covers. |
 | Say **make it two**, or use the cart’s **+** and **−** | Genie shows an updated bill or explains why the quantity exceeds your budget. A successful edit invalidates the old approval. |
 | Say **I can't eat dairy** | Genie remembers the restriction for the chat, explains any conflict with the current cart, and blocks an unsafe checkout. |
+| Ask **is it veg?** while a bill is open | Genie checks the menu label on the cart item, leaves the cart intact, and asks whether to place the same order. |
+| Say **I’m allergic to kiwi** | Genie explains the menu cannot check for kiwi. A separate acknowledgement can resume shopping. The bill still carries the warning, and placing an order requires its own approval. |
 | Use **Review cart** after resolving any conflict, then confirm the new bill | The cart clears after placement and an order card tracks the simulator. Open **Details** to see the MCP calls. |
 | Once you have an order, ask for **my usual** | Genie looks up your recent non-cancelled orders and previews your top dish if today’s cart rules allow it. |
 
@@ -39,21 +47,21 @@ For a short checkout demo in the default Bengaluru guest account, try **Order on
 | --- | --- |
 | **M1** Accounts and profiles | Signup, login, editable address, diet, allergens and default budget. Account deletion and single-session or global sign-out. Bearer-scoped carts and orders. |
 | **M2** Commerce | 120 restaurants and 3,000 dishes, structured filters and distance-based ETA. Closed restaurants are excluded from checkout. Simulated order lifecycle and cancellation. |
-| **M3** MCP | Eight typed tools over authenticated Streamable HTTP. Tested locally with MCP Inspector. Public endpoint pending. |
-| **M4** Genie | Multi-turn shopping, browse and select, quantity and dish changes, clarification, an itemized bill and explicit confirmation. |
+| **M3** MCP | Eight typed tools over authenticated Streamable HTTP. Public endpoint at `/mcp`. |
+| **M4** Genie | Multi-turn shopping, browse and select, quantity and dish changes, read-only questions about the current bill, clarification, and explicit confirmation. |
 | **M5** Guardrails | Commerce enforces diet, allergy, cart constraints, availability and confirmation. A total above ₹2,000 **or** the default budget needs a second approval. |
-| **M6** Evals | All 40 organizer intents run end to end. A separate suite covers 33 longer conversations. The live-provider run is pending. |
+| **M6** Evals | All 40 organizer intents run end to end. A separate suite covers 33 longer conversations. The live service uses Genie’s local intent parser. The external-model eval is paused. |
 | **G1–G3** Extras | Streaming replies and tool trace, order-history “my usual,” and live order status over SSE. |
 | **Bonus** | English, Hinglish and Hindi replies, India-time suggestions, and browser voice controls. Voice still needs a live HTTPS check. Group ordering and weather suggestions are outside the implemented feature set. |
 
 ## Connect a real MCP client
 
-Use the endpoint **http://127.0.0.1:3000/mcp** with **Streamable HTTP** and the header `Authorization: Bearer <token>`. `POST /api/eval/token` creates a fresh user and cart and returns `{"token":"…"}`. Accepted diets are `veg`, `jain`, `eggetarian` and `nonveg`. The request needs a valid catalogue city, an allergen array, and a positive budget.
+Use the endpoint [**https://twiggy-genie-anusha.onrender.com/mcp**](https://twiggy-genie-anusha.onrender.com/mcp) with **Streamable HTTP** and the header `Authorization: Bearer <token>`. `POST /api/eval/token` creates a fresh user and cart and returns `{"token":"…"}`. Accepted diets are `veg`, `jain`, `eggetarian` and `nonveg`. The request needs a valid catalogue city, an allergen array, and a positive budget.
 
 **PowerShell**
 
 ```powershell
-$base = 'http://127.0.0.1:3000'
+$base = 'https://twiggy-genie-anusha.onrender.com'
 $profile = @{ diet = 'veg'; allergens = @('peanut'); city = 'Bengaluru'; budget = 500 }
 $token = (Invoke-RestMethod "$base/api/eval/token" -Method Post -ContentType 'application/json' -Body ($profile | ConvertTo-Json)).token
 ```
@@ -61,7 +69,7 @@ $token = (Invoke-RestMethod "$base/api/eval/token" -Method Post -ContentType 'ap
 **Bash** with `jq` installed:
 
 ```bash
-base=http://127.0.0.1:3000
+base=https://twiggy-genie-anusha.onrender.com
 token=$(curl -fsS "$base/api/eval/token" -H 'Content-Type: application/json' \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' | jq -r .token)
 ```
@@ -84,7 +92,7 @@ npx --yes @modelcontextprotocol/inspector@0.18.0 --cli "$base/mcp" --transport h
 | `track_order` | Read an order by ID or check the latest order when no ID is supplied. |
 | `cancel_order` | Cancel an order before dispatch. |
 
-[Input and output schemas](src/schemas.mjs) are shared by the MCP and REST adapters. For REST, send the same JSON and bearer header to `POST /api/commerce/<tool>`. Use `GET /api/profile`, `PUT /api/profile`, or `GET /api/health` for the app’s other capabilities. Test tokens last seven days unless revoked. Keep the token private and mint a new one for each independent automated case.
+[Input and output schemas](src/schemas.mjs) are shared by the MCP and REST adapters. For REST, send the same JSON and bearer header to `POST /api/commerce/<tool>`. Use `GET /api/profile`, `PUT /api/profile`, or `GET /api/health` for the app’s other capabilities. Test tokens expire after seven days and also stop working when the free Render instance loses its data. Keep the token private and mint a new one for each independent automated case.
 
 ## Verification and eval results
 
@@ -103,12 +111,12 @@ Measured locally on **27 December 2026 IST** with Node.js 25.8.1. The suites sta
 | Scenarios run | 40 | 33 (68 turns) |
 | Passed | **34 / 40 (85%)** | **33 / 33 (100%)** |
 | Constraint violations detected | **0** | **0** |
-| Mean MCP calls per scenario | 3.30 | 4.91 |
-| Mean latency | 101 ms | 218 ms |
-| p95 latency | 163 ms | 513 ms |
+| Mean MCP calls per scenario | 3.30 | 5.06 |
+| Mean latency | 46 ms | 79 ms |
+| p95 latency | 95 ms | 150 ms |
 | Model cost reported | $0 | Unavailable for mock fallback usage. No external API calls. |
 
-**Automated tests.** 138 passed in the local suite. Coverage includes per-user isolation, incompatible diet and allergen requests, stale and stolen approvals, concurrent approvals, lost checkout replies, booking after restart, browser markup safety, and voice drafts. In a separate local smoke run, 20 concurrent users reached preview in 631 ms wall time. Repeat it with `node --test scripts/reliability.test.mjs`.
+**Automated tests.** 165 passed in the local suite. Coverage includes per-user isolation, read-only questions on an open bill, saved versus request-only diets, unlisted allergen acknowledgement, stale and stolen approvals, concurrent approvals, lost checkout replies, browser markup safety, and voice drafts. In a separate local smoke run, 20 concurrent users reached preview in 631 ms wall time. Repeat it with `node --test scripts/reliability.test.mjs`.
 
 **Browser walkthrough.** A keyboard checkout in Chromium at 360 px reached a simulated order without horizontal overflow. The cart drawer moved focus inside, kept Tab within the drawer, and returned focus to the cart button on Escape. The completed bill and placement appeared in the browser’s live region. Contrast for the sampled text and action colors ranged from 4.89:1 to 7.00:1. An over-budget cart change was rejected, a cart edit disabled its old approval, and a refresh restored the conversation. Standalone Chrome, Safari, a physical phone, dedicated screen-reader testing, and live HTTPS voice verification are open.
 
@@ -139,7 +147,7 @@ Once the owner configures a provider and approves a run, `npm run eval -- --mode
 
 - **Local health.** `GET /api/health` checks SQLite and reports catalogue counts. Expect 120 restaurants and 3,000 dishes after setup.
 - **Backups.** A file-backed database gets a consistent SQLite snapshot once per UTC day. The `backups/` directory beside the database keeps seven copies. To restore, stop Twiggy, archive the current database and any `-wal` and `-shm` sidecars, copy the chosen snapshot to `DB_PATH`, restart, and verify health plus a known test account and order.
-- **Release.** The [Dockerfile](Dockerfile) and [GitHub workflow](.github/workflows/ci.yml) capture the build and local checks. A hosted release needs persistent storage for `DB_PATH` and HTTPS for the app and `/mcp`. Leave `ENABLE_EVAL_TOKENS=true` for judges. Configure `TRUST_PROXY` and `PUBLIC_ORIGINS` for the actual hosting topology. A live URL, the planned five-minute health check, and hosted smoke tests are pending while deployment is paused.
+- **Release.** GitHub Actions tests changes to `main` before triggering Render. A separate workflow pings the HTTPS health route every five minutes during its runs. The Render free service uses ephemeral storage. For a deployment where data must survive restarts, configure a persistent volume for `DB_PATH`. [Deploy workflow](.github/workflows/deploy.yml) · [Keep-awake workflow](.github/workflows/keep-awake.yml)
 - **Simulation scope.** Cart totals are listed dish prices. Fulfillment, fees, payments and refunds are outside the demo. Catalogue tags cannot verify trace exposure from a kitchen.
 
 ## AI usage log
