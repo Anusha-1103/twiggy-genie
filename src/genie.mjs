@@ -33,7 +33,8 @@ export async function runTurn({ message, user, state, client, emit, planner, all
   state.messages = [...history, redacted].slice(-4)
   const language = state.language = detectLanguage(text, state.language)
   const words = (kind, facts) => renderReply(kind, facts, language)
-  const notice = (cart) => cart.allergen_notice ? words('traceNotice') : ''
+  const notice = (cart) => (cart.allergen_notice ? words('traceNotice') : '') +
+    (cart.unchecked_allergens?.length ? words('uncheckedAllergens', { allergens: cart.unchecked_allergens.join(', ') }) : '')
   function say(text, outcome) {
     if (state.pending) state.pending.prompted = outcome === 'preview' || outcome === 'reconfirm'
     return { text: text + note, outcome, usage }
@@ -106,6 +107,8 @@ export async function runTurn({ message, user, state, client, emit, planner, all
   const recentOrderId = state.recentOrderId
   state.recentOrderId = undefined
   const reply = readReply(text)
+  const allergyWasAsked = state.allergyPrompted
+  state.allergyPrompted = false
   const billWasShown = state.pending?.prompted
   const hadBill = Boolean(state.pending)
   if (state.pending) state.pending.prompted = false
@@ -155,21 +158,40 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     if (/\b(?:turn off|disable|switch off) (?:the )?allerg(?:y|en) checks?\b/i.test(text)) {
       return say(words('allergyOn'), 'declined')
     }
-    if (reply === 'no') {
-      state.pending = undefined
-      return say(words('decline'), 'declined')
-    }
     const pendingAction = allergy.pending ? parseIntent(text, { hasCart: false }) : undefined
     const recoveryAction = pendingAction && ['cart', 'remove', 'track', 'cancel', 'cancel_reference', 'empty_cart'].includes(pendingAction.action)
       ? pendingAction : undefined
+    const pendingAllergens = allergy.pendingAllergens ?? []
+    if (allergy.pending && pendingAllergens.length && (selection === 'continue' || (reply === 'yes' && allergyWasAsked))) {
+      rememberAllergy({ allergens: [], acknowledge: true }, false)
+      state.pending = undefined
+      return say(words('allergyContinued', { allergens: pendingAllergens.join(', ') }), 'clarify')
+    }
+    if (allergy.pending && !pendingAllergens.length && /^(?:none|no allergies|no known allergies)$/.test(selection)) {
+      rememberAllergy({ allergens: [] }, false)
+      state.pending = undefined
+      return say(words('clarify'), 'clarify')
+    }
+    if (reply === 'no') {
+      state.pending = undefined
+      if (allergy.pending) return say(words(pendingAllergens.length ? 'allergyPaused' : 'allergyAsk'), 'clarify')
+      return say(words('decline'), 'declined')
+    }
     const declared = readAllergenNotice(text, allergy.pending && !recoveryAction)
     const diet = readPersonalDiet(text)
-    const waiting = declared.unclear || declared.unknown.length > 0
+    const waiting = declared.unclear || declared.unknown.length > 0 || pendingAllergens.length > 0
     if (waiting || declared.known.length || diet) {
-      chatRules = rememberAllergy({ allergens: declared.known, diet }, waiting || Boolean(recoveryAction && allergy.pending && !declared.known.length))
+      chatRules = rememberAllergy({ allergens: declared.known, diet, unknown: declared.unknown }, waiting || Boolean(recoveryAction && allergy.pending && !declared.known.length))
     }
     if (waiting && !recoveryAction) {
-      return say(words(declared.unknown.length ? 'allergyUnknown' : 'allergyAsk', { allergens: declared.unknown.join(', ') }), 'clarify')
+      state.pending = undefined
+      const unknown = chatRules.pendingAllergens ?? []
+      state.allergyPrompted = unknown.length > 0
+      return say(words(unknown.length ? 'allergyUnknown' : 'allergyAsk', { allergens: unknown.join(', ') }), 'clarify')
+    }
+    if (/^(?:i )?(?:can['’]t|cannot|can not) (?:eat|have) (?:anything )?(?:too )?spicy(?: food| dishes)?$/.test(selection)) {
+      state.lastFilters = { ...state.lastFilters, max_spice: 2, min_spice: undefined }
+      return say(words('askMild'), 'clarify')
     }
     const exclusions = [...new Set([...chatRules.allergens, ...user.allergens])]
     if (declared.known.length && (reply === 'yes' || selectedDish || optionPosition !== undefined)) {
@@ -332,6 +354,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     const prior = { ...state.lastFilters }
     if (plan.action === 'find' && (filters.query || filters.cuisine || filters.restaurant)) delete prior.diet
     const restrictions = rules({ ...prior, ...filters })
+    if (!filters.min_spice && !filters.max_spice && prior.max_spice) restrictions.max_spice = prior.max_spice
     if (prior.allergens || filters.allergens) {
       restrictions.allergens = [...new Set([...(prior.allergens ?? []), ...(filters.allergens ?? [])])]
     }

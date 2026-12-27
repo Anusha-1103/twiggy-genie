@@ -46,6 +46,7 @@ const line = resultDish.extend({ quantity: z.number().int(), line_total: z.numbe
 export const cart = z.object({
   items: z.array(line), total: z.number(), eta_minutes: z.number().nullable(),
   version: z.number(), currency: z.literal('INR'), allergen_notice: allergenNotice, address: z.string().optional(),
+  unchecked_allergens: z.array(z.string()).optional(),
 })
 const order = z.object({
   order_id: id, status: z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']),

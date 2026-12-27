@@ -123,6 +123,59 @@ test('Step C: a saved vegetarian diet still applies after a vague all-food reque
   assert.deepEqual((await mcp.call('search_restaurants', { query: 'chicken biryani' })).restaurants, [])
 })
 
+test('Step D: acknowledging kiwi never orders, and later bills still warn about kiwi', async (t) => {
+  const { say, mcp } = await chatUser(t)
+  assert.match((await say("I'm allergic to kiwi")).text, /kiwi.*continue anyway\?/i)
+  const acknowledgement = await say('yes')
+  assert.equal(acknowledgement.outcome, 'clarify')
+  assert.ok(!acknowledgement.calls.includes('place_order'))
+  for (let index = 0; index < 2; index += 1) {
+    const bill = await say('dosa')
+    assert.equal(bill.outcome, 'preview')
+    assert.match(bill.text, /kiwi.*wasn.t checked/i)
+    assert.deepEqual(bill.orders, [])
+    if (!index) assert.equal((await say('yes')).outcome, 'placed')
+  }
+  assert.equal((await mcp.call('view_cart')).items.length, 1)
+})
+
+test('Step D: food never becomes an allergen and declining keeps checkout paused', async (t) => {
+  const { say, mcp } = await chatUser(t)
+  await say('dosa')
+  await say("I'm allergic to kiwi")
+  const followUp = await say('dosa')
+  assert.match(followUp.text, /kiwi.*continue anyway\?/i)
+  assert.doesNotMatch(followUp.text, /dosa/i)
+  assert.match((await say('no')).text, /say .continue./i)
+  await assert.rejects(mcp.call('preview_order'), { code: 'ALLERGY_UNCONFIRMED' })
+  assert.equal((await say('continue')).outcome, 'clarify')
+  assert.match((await say('preview my cart')).text, /kiwi.*wasn.t checked/i)
+  await assert.rejects(mcp.call('track_order'), { code: 'ORDER_NOT_FOUND' })
+})
+
+test('Step D: a spice or heaviness preference does not turn into an allergy', async (t) => {
+  const { say, mcp } = await chatUser(t)
+  const preference = await say("I can't eat spicy food")
+  assert.doesNotMatch(preference.text, /allerg|continue anyway/i)
+  assert.equal((await say('dosa')).outcome, 'preview')
+  assert.ok((await mcp.call('view_cart')).items.every((item) => item.spice_level <= 2))
+  const another = await chatUser(t)
+  assert.doesNotMatch((await another.say("I can't eat anything too heavy")).text, /allerg|continue anyway/i)
+  assert.equal((await another.say('dosa')).outcome, 'preview')
+})
+
+test('Step D: moongfali filters street food and none cannot erase known allergens', async (t) => {
+  const { say, mcp } = await chatUser(t)
+  await say('mujhe moongfali se allergy hai')
+  await say('I have an allergy')
+  assert.equal((await say('none')).outcome, 'clarify')
+  const food = await say('show me street food')
+  assert.equal(food.outcome, 'options')
+  assert.ok(food.options.length > 0 && food.options.every(({ id }) => !dishes.find((dish) => dish.id === id).allergens.includes('peanut')))
+  await assert.rejects(mcp.call('add_to_cart', { dish_id: menuDish((dish) => dish.veg_type === 'veg' && dish.allergens.includes('peanut')).id }),
+    { code: 'UNSAFE_DISH' })
+})
+
 async function northIndianOrder(say) {
   const beforeOrder = await previewCuisines(say, 'north indian, no dairy')
   const order = await say('yes')

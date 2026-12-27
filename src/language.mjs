@@ -2,7 +2,9 @@ import { allergenKeys, hasAllergenTag, normalize } from './catalog.mjs'
 
 const allergyMarker = /\b(?:allergic|allerg(?:y|ies)|intoleran(?:t|ce))\b/
 const requestBoundary = /[.!?;]|\s+but\s+|\s+and\s+(?=(?:i|we)\b)|\s+(?:(?:and|but|so)\s+)?(?:i\s+(?:want|would like|need)|i['’]d like|(?:can|could|may)\s+(?:i|you)\s+(?:have|get|find|show|order)\b|(?:please\s+)?(?:find|show|search|order|add|recommend|get me)\b)/
-const ingredient = /^[a-z]+(?:\s+[a-z]+){0,2}$/
+const ingredient = /^[\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+){0,2}$/u
+const foodPreference = /^(?:(?:anything|something) )?(?:too |very )?(?:spicy|heavy|greasy|oily)(?: food| dishes?)?$/
+export const avoidsSpicyFood = (text) => /\b(?:can['’]t|cannot|can not) (?:eat|have) (?:(?:anything|something) )?(?:too |very )?spicy\b/i.test(text)
 const namesIn = (text) => text.split(/,|&|\band\b|\bor\b/)
   .map((name) => name.trim().replace(/\s+(?:please|for me|also)$/i, '')).filter(Boolean)
 
@@ -15,12 +17,17 @@ export function readAllergenNotice(message, awaiting = false) {
 
   for (const clause of clauses) {
     if (/\b(?:not allergic|no known allergies|have no allergies|don't have any allergies)\b/.test(clause)) continue
-    const named = clause.match(/\b(?:mujhe\s+)?([a-z ,]+?)\s+se\s+allergy\s+hai\b/)?.[1] ??
+    const named = clause.match(/^\s*(?:mujhe\s+)?([\p{L}\p{M} ,]+?)\s+se\s+allergy\s+hai\b/u)?.[1] ??
       clause.match(/\b(?:allerg(?:ic|y|ies)|intoleran(?:t|ce))\s+to\s+(.+)/)?.[1] ??
       clause.match(/\b(?:have|has|got|with)\s+(?:(?:a|an|severe)\s+)*(.+?)\s+(?:allerg(?:y|ies)|intolerance)\b/)?.[1] ??
       clause.match(/^\s*([a-z ,]+?)\s+(?:allerg(?:y|ies)|intoleran(?:t|ce))\b/)?.[1] ??
       clause.match(/\b([a-z ,]+?)\s+nahi\s+chalega\b/)?.[1] ??
       clause.match(/\b(?:can['’]t|cannot|can not)\s+(?:eat|have)\s+(.+)/)?.[1]
+    if (named && /^(?:(?:a|an|severe)(?:\s+|$))+$/.test(named.trim())) {
+      unclear = true
+      continue
+    }
+    if (named && !allergyMarker.test(clause) && foodPreference.test(named.trim())) continue
     if (!named && allergyMarker.test(clause)) unclear = true
 
     const excluded = clause.match(/\b(?:no|without|avoid)\s+(.+)/)?.[1]
@@ -44,8 +51,8 @@ export function readAllergenNotice(message, awaiting = false) {
   if (awaiting && !known.size && !unknown.size && !unclear && clauses.length === 1 &&
     !/\b(?:cart|budget|yes|no|menu|cuisine|dish|want|order)\b/.test(text)) {
     const answers = namesIn(clauses[0].replace(/^(?:just|only)\s+/, ''))
-    if (answers.length && answers.every((name) => ingredient.test(name))) {
-      for (const key of answers.flatMap(allergenKeys)) (hasAllergenTag(key) ? known : unknown).add(key)
+    if (answers.length && answers.every((name) => ingredient.test(name) && allergenKeys(name).every(hasAllergenTag))) {
+      for (const key of answers.flatMap(allergenKeys)) known.add(key)
     }
   }
   return { known: [...known], unknown: [...unknown], unclear: unclear || (awaiting && !known.size && !unknown.size) }

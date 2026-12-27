@@ -22,8 +22,8 @@ export const dishById = new Map(dishes.map((item) => [item.id, item]))
 export const normalize = (text) => text.toLowerCase().trim().replace(/[-_]/g, ' ').replace(/\s+/g, ' ')
 const aliases = {
   peanuts: 'peanut', groundnut: 'peanut', groundnuts: 'peanut', milk: 'dairy', lactose: 'dairy',
-  doodh: 'dairy',
-  eggs: 'egg', prawns: 'shellfish', prawn: 'shellfish', shrimp: 'shellfish', soya: 'soy',
+  moongfali: 'peanut', 'मूंगफली': 'peanut', doodh: 'dairy', 'दूध': 'dairy',
+  eggs: 'egg', anda: 'egg', 'अंडा': 'egg', prawns: 'shellfish', prawn: 'shellfish', shrimp: 'shellfish', soya: 'soy',
   'tree nuts': 'tree_nut', 'tree nut': 'tree_nut', 'tree_nut': 'tree_nut', cashew: 'tree_nut',
   cashews: 'tree_nut', almond: 'tree_nut', almonds: 'tree_nut', wheat: 'gluten', barley: 'gluten',
 }

@@ -22,7 +22,7 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
     if (!row) throw new AppError('UNAUTHORIZED', 'Sign in to continue.', 401)
     const account = JSON.parse(row.profile)
     const chat = readChatRules(db, id)
-    const profile = { ...account, diet: stricterDiet(account.diet, chat.diet),
+    const profile = { ...account, diet: stricterDiet(account.diet, chat.diet), uncheckedAllergens: chat.uncheckedAllergens ?? [],
       allergens: [...account.allergens, ...chat.allergens] }
     return { account, profile, chat, cart: JSON.parse(row.cart) }
   }
@@ -57,8 +57,10 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
     return { items, total: items.reduce((sum, item) => sum + Math.round(item.line_total * 100), 0) / 100,
       eta_minutes: items.length ? Math.max(...items.map((item) => item.eta_minutes)) : null,
       version: cart.version, currency: 'INR', ...(profile.address ? { address: profile.address } : {}),
-      ...(items.length && (profile.allergens.length || cart.constraints.allergens?.length)
-        ? { allergen_notice: allergenNotice } : {}) }
+      ...(items.length && (profile.allergens.length || cart.constraints.allergens?.length || profile.uncheckedAllergens.length)
+        ? { allergen_notice: allergenNotice + (profile.uncheckedAllergens.length ?
+          ` ${profile.uncheckedAllergens.join(', ')} wasn't checked because the menu doesn't label it.` : '') } : {}),
+      ...(items.length && profile.uncheckedAllergens.length ? { unchecked_allergens: profile.uncheckedAllergens } : {}) }
   }
 
   function checkCart(profile, cart) {
@@ -139,12 +141,17 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
       const { cart, chat } = getUser(id)
       return { ...chat, pending: Boolean(cart.constraints.allergy_pending) }
     },
-    rememberCartAllergy(id, { allergens, diet }, pending) {
+    rememberCartAllergy(id, { allergens, diet, unknown = [], acknowledge = false }, pending) {
       return transaction(db, () => {
         const { cart, chat } = getUser(id)
+        const unknownNames = [...new Set([...(chat.pendingAllergens ?? []), ...unknown])]
         const rules = { allergens: [...new Set([...chat.allergens, ...allergens].flatMap(allergenKeys))],
-          diet: stricterDiet(chat.diet, diet) }
-        const changed = rules.diet !== chat.diet || rules.allergens.length !== chat.allergens.length
+          diet: stricterDiet(chat.diet, diet), pendingAllergens: acknowledge ? [] : unknownNames,
+          uncheckedAllergens: [...new Set([...(chat.uncheckedAllergens ?? []), ...(acknowledge ? unknownNames : [])])] }
+        pending ||= rules.pendingAllergens.length > 0
+        const changed = rules.diet !== chat.diet || rules.allergens.length !== chat.allergens.length ||
+          rules.pendingAllergens.length !== (chat.pendingAllergens?.length ?? 0) ||
+          rules.uncheckedAllergens.length !== (chat.uncheckedAllergens?.length ?? 0)
         if (changed) saveChatRules(db, id, rules)
         if (changed || pending !== Boolean(cart.constraints.allergy_pending)) {
           saveCart(id, { ...cart, constraints: { ...cart.constraints, allergy_pending: pending }, version: cart.version + 1 })
@@ -156,7 +163,7 @@ export function makeCommerce(db, { now = Date.now, confirmationTtl = 120000 } = 
       transaction(db, () => {
         const { cart, chat } = getUser(id)
         clearChatRules(db, id)
-        if (chat.allergens.length || chat.diet || cart.constraints.allergy_pending) {
+        if (chat.allergens.length || chat.diet || chat.uncheckedAllergens?.length || cart.constraints.allergy_pending) {
           const { allergy_pending, ...constraints } = cart.constraints
           saveCart(id, { ...cart, constraints, version: cart.version + 1 })
         }

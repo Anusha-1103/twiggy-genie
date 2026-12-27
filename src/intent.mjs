@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { allergenKeys, dishes, hasAllergenTag, restaurants, normalize, stricterDiet } from './catalog.mjs'
-import { readAllergens, readBudget, readDiet, readMaxMinutes } from './language.mjs'
+import { avoidsSpicyFood, readAllergens, readBudget, readDiet, readMaxMinutes } from './language.mjs'
 import { definitions } from './schemas.mjs'
 
 const filter = definitions.search_restaurants.input.partial()
@@ -65,7 +65,7 @@ export function parseIntent(message, context) {
   if (exclusions.length) filters.allergens = exclusions
   const diet = stricterDiet(readDiet(message), vegan ? 'veg' : undefined)
   if (diet) filters.diet = diet
-  if (/\b(?:less spicy|mild|not (?:too )?spicy|non spicy)\b|\b(?:don['’]t|do not) want (?:[a-z]+ ){0,2}spicy\b/.test(text)) filters.max_spice = 2
+  if (avoidsSpicyFood(text) || /\b(?:less spicy|mild|not (?:too )?spicy|non spicy)\b|\b(?:don['’]t|do not) want (?:[a-z]+ ){0,2}spicy\b/.test(text)) filters.max_spice = 2
   else if (/\b(spicy|teekha|tikha)\b/.test(text)) filters.min_spice = 4
   if (/\blight\b/.test(text)) filters.light = true
   const cuisine = text.match(/\b(south indian|north indian|chinese|street food|desserts?|healthy|seafood)\b/)?.[0]
