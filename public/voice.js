@@ -3,8 +3,13 @@ export function setupVoice({ mic, box, lang, dictation, read, readLabel, status,
   synthesizer = globalThis.speechSynthesis, Utterance = globalThis.SpeechSynthesisUtterance,
 }) {
   let listening = false
-  if (Recognition) {
-    const recognition = new Recognition()
+  let recognition
+  try {
+    if (Recognition) recognition = new Recognition()
+  } catch {
+    // Some browsers expose the API even when recognition is disabled.
+  }
+  if (recognition) {
     dictation.hidden = false
     recognition.interimResults = false
     recognition.onresult = (event) => {
@@ -25,8 +30,8 @@ export function setupVoice({ mic, box, lang, dictation, read, readLabel, status,
       if (status.textContent === 'Listening…') status.textContent = 'No speech received. Try again or type your message.'
     }
     mic.addEventListener('click', () => {
-      if (listening) return recognition.stop()
       try {
+        if (listening) return recognition.stop()
         recognition.lang = lang.value
         recognition.start()
         listening = true
@@ -39,12 +44,23 @@ export function setupVoice({ mic, box, lang, dictation, read, readLabel, status,
   }
   if (!synthesizer || !Utterance) return () => {}
   readLabel.hidden = false
-  read.addEventListener('change', () => { if (!read.checked) synthesizer.cancel() })
+  const speechError = () => { status.textContent = 'The browser couldn’t read this reply aloud. You can read it in the chat.' }
+  read.addEventListener('change', () => {
+    if (read.checked) return
+    try { synthesizer.cancel() } catch { /* Reading aloud is already off. */ }
+  })
   return (text) => {
     if (!read.checked || !text) return
-    synthesizer.cancel()
-    const utterance = new Utterance(text)
-    utterance.lang = /[\u0900-\u097f]/.test(text) ? 'hi-IN' : 'en-IN'
-    synthesizer.speak(utterance)
+    try {
+      synthesizer.cancel()
+      const utterance = new Utterance(text)
+      utterance.lang = /[\u0900-\u097f]/.test(text) ? 'hi-IN' : 'en-IN'
+      utterance.onerror = ({ error }) => {
+        if (read.checked && error !== 'interrupted' && error !== 'canceled') speechError()
+      }
+      synthesizer.speak(utterance)
+    } catch {
+      speechError()
+    }
   }
 }
