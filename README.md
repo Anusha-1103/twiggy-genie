@@ -96,7 +96,7 @@ npm run eval:chat
 npm run eval:chat -- --id=browse-choose-second
 ```
 
-Measured locally on **27 December 2026 IST**. The suites start fresh in-memory users and exercise the same HTTP chat route and MCP client as the web app. End-to-end latency includes every turn in the scenario. The organizer run includes test-token issuance. These are development-machine measurements.
+Measured locally on **27 December 2026 IST** with Node.js 25.8.1. The suites start fresh in-memory users and exercise the same HTTP chat route and MCP client as the web app. End-to-end latency includes every turn in the scenario. The organizer run includes test-token issuance. These are development-machine measurements.
 
 | Metric | Organizer eval · local parser | Conversation eval · local parser and mock |
 | --- | ---: | ---: |
@@ -104,8 +104,8 @@ Measured locally on **27 December 2026 IST**. The suites start fresh in-memory u
 | Passed | **34 / 40 (85%)** | **33 / 33 (100%)** |
 | Constraint violations detected | **0** | **0** |
 | Mean MCP calls per scenario | 3.30 | 4.91 |
-| Mean latency | 44 ms | 67 ms |
-| p95 latency | 64 ms | 143 ms |
+| Mean latency | 101 ms | 218 ms |
+| p95 latency | 163 ms | 513 ms |
 | Model cost reported | $0 | Unavailable for mock fallback usage. No external API calls. |
 
 **Automated tests.** 138 passed in the local suite. Coverage includes per-user isolation, incompatible diet and allergen requests, stale and stolen approvals, concurrent approvals, lost checkout replies, booking after restart, browser markup safety, and voice drafts. In a separate local smoke run, 20 concurrent users reached preview in 631 ms wall time. Repeat it with `node --test scripts/reliability.test.mjs`.
@@ -123,7 +123,7 @@ Measured locally on **27 December 2026 IST**. The suites start fresh in-memory u
 | **15, 29** | The requested chicken biryani has no matching dish in Delhi or Pune. Genie offers an alternative for review. |
 | **20, 34** | No local dessert under ₹150 meets all requested restrictions. Genie offers an alternative or asks which preference the diner can change. |
 
-The evaluator retains all six misses in the denominator. The dataset and organizer scoring were preserved. The optional live-provider metrics are pending. The local mock tests cover timeout and failed-provider fallback, parsing and redaction, and controlling what a model suggestion can do.
+The evaluator retains all six misses in the denominator. Re-run an individual case with `npm run eval -- --id=6` to see Genie's reply alongside the failure reason. All six extracted dataset files matched the checksum-verified organizer ZIP byte for byte. The organizer scoring is unchanged. The live-provider run is paused. The local mock tests cover provider failures, redaction, and what a model suggestion can do.
 
 ### A failure we fixed
 
