@@ -176,6 +176,62 @@ test('Step D: moongfali filters street food and none cannot erase known allergen
     { code: 'UNSAFE_DISH' })
 })
 
+test('Step E: greetings and identity leave the exact bill ready for approval', async (t) => {
+  const { say, mcp } = await chatUser(t)
+  await say('dosa')
+  const cart = await mcp.call('view_cart')
+  for (const [message, expected] of [['hi', /hi|hello/i], ['thanks', /welcome/i], ['who are you?', /I.m Genie/i],
+    ['what can you do?', /find dishes/i]]) {
+    const reply = await say(message)
+    assert.equal(reply.outcome, 'small_talk')
+    assert.match(reply.text, expected)
+    assert.deepEqual(reply.calls, [])
+    assert.deepEqual(await mcp.call('view_cart'), cart)
+  }
+  assert.equal((await say('yes!!!')).outcome, 'placed')
+})
+
+test('Step E: Hindi-script teekha selects spicy food and checkout replies stay in Hindi', async (t) => {
+  const { say, mcp } = await chatUser(t)
+  assert.match((await say('कुछ सुझाओ')).text, /\p{Script=Devanagari}/u)
+  const bill = await say('कुछ तीखा खाना है')
+  assert.equal(bill.outcome, 'preview')
+  assert.match(bill.text, /कुल.*हाँ/u)
+  assert.ok((await mcp.call('view_cart')).items.every((dish) => dish.spice_level >= 4))
+  const order = await say('हाँ')
+  assert.equal(order.outcome, 'placed')
+  assert.match(order.text, /ऑर्डर/u)
+})
+
+test('Step E: Hinglish and Hindi browsing options use the reply language', async (t) => {
+  for (const [message, expected] of [['show me dosa options chahiye', /chun lijiye/i], ['show me dosa options चाहिए', /विकल्प/u]]) {
+    const { say } = await chatUser(t)
+    const reply = await say(message)
+    assert.equal(reply.outcome, 'options')
+    assert.match(reply.text, expected)
+  }
+})
+
+test('Step E: an unlisted onion preference offers warned dosa choices without adding one', async (t) => {
+  const { say, mcp } = await chatUser(t)
+  const reply = await say('dosa without onion')
+  assert.equal(reply.outcome, 'options')
+  assert.match(reply.text, /menu doesn.t list onion/i)
+  assert.ok(reply.options.length && reply.options.every((dish) => /dosa/i.test(dish.name)))
+  assert.deepEqual((await mcp.call('view_cart')).items, [])
+  const bill = await say('option 1')
+  assert.equal(bill.outcome, 'preview')
+  assert.match(bill.text, /can.t check for it/i)
+})
+
+test('Step E: saying no to an empty cart gives an accurate reply', async (t) => {
+  const { say } = await chatUser(t)
+  const reply = await say('no')
+  assert.equal(reply.outcome, 'declined')
+  assert.doesNotMatch(reply.text, /cart is still here/i)
+  assert.match(reply.text, /nothing was ordered/i)
+})
+
 async function northIndianOrder(say) {
   const beforeOrder = await previewCuisines(say, 'north indian, no dairy')
   const order = await say('yes')

@@ -72,7 +72,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     ['thanks', /^(?:thanks|thank you|shukriya|धन्यवाद)$/],
     ['farewell', /^(?:bye|goodbye|अलविदा)$/],
     ['help', /^what can you do$/],
-    ['identity', /^are you (?:a real person|human)$/],
+    ['identity', /^(?:who are you|are you (?:a real person|human))$/],
     ['clarify', /^(?:i['’]m|i am) hungry$/],
   ].find(([, pattern]) => pattern.test(selection))?.[0]
   if (smallTalk) return { text: words(smallTalk), outcome: 'small_talk', usage }
@@ -124,7 +124,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
   function showOptions(options, message) {
     state.choices = options
     emit('options', { options: options.items, replacement: Boolean(options.input.replace_dish_id), quantity: options.input.quantity })
-    return say(message, 'options')
+    return say([options.notice, message].filter(Boolean).join(' '), 'options')
   }
   let chatRules = allergy
   function cartRules(filters) {
@@ -175,7 +175,8 @@ export async function runTurn({ message, user, state, client, emit, planner, all
     if (reply === 'no') {
       state.pending = undefined
       if (allergy.pending) return say(words(pendingAllergens.length ? 'allergyPaused' : 'allergyAsk'), 'clarify')
-      return say(words('decline'), 'declined')
+      const cart = await call('view_cart')
+      return say(words(cart.items.length ? 'decline' : 'declineEmpty'), 'declined')
     }
     const declared = readAllergenNotice(text, allergy.pending && !recoveryAction)
     const diet = readPersonalDiet(text)
@@ -270,7 +271,7 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       }
       if (!selectedDish) return showOptions(choices, words('choose'))
       await call('add_to_cart', { ...choices.input, dish_id: selectedDish.id })
-      return await preview(state.lastFilters)
+      return await preview(state.lastFilters, choices.notice ? `${choices.notice} ` : '')
     }
     const context = { hasCart: cart.items.length > 0, redactedMessage: redacted, history,
       cart: cart.items.map(({ name, quantity, price }) => ({ name, quantity, price })),
@@ -402,7 +403,8 @@ export async function runTurn({ message, user, state, client, emit, planner, all
       if (!items.length) {
         return say(words('noMatchPrice', { total: money(remaining) }), 'no_match')
       }
-      const options = { version: cart.version, items, input: {
+      const warning = plan.uncheckedIngredient ? words('untaggedIngredient', { allergen: plan.uncheckedIngredient }) : ''
+      const options = { version: cart.version, items, notice: warning, input: {
         ...cartRules({ ...restrictions, max_total: maxTotal }), quantity, replace_dish_id: replacement?.id,
       } }
       const intro = replacement ? words('replaceOptions', { dish: replacement.name, total: money(maxTotal) }) :

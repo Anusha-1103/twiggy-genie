@@ -43,6 +43,7 @@ const replies = {
   uncertainOrder: ['I couldn’t verify the order. Check tracking before trying again.', 'Order confirm nahi hua. Dobara try karne se pehle tracking dekhiye.', 'ऑर्डर की पुष्टि नहीं हो सकी। दोबारा कोशिश से पहले उसकी स्थिति देखें।'],
   placed: ['Order placed for {total}. You can track it here. Your order ID is {id}.', 'Demo order {total} ka place ho gaya. Order ID {id} hai.', '{total} का डेमो ऑर्डर दर्ज हो गया। ऑर्डर आईडी {id} है।'],
   decline: ['Your cart is still here. Tell me what you’d like to change.', 'Cart yahin hai. Kya badalna chahiye?', 'आपका कार्ट यहीं है। आप क्या बदलना चाहेंगे?'],
+  declineEmpty: ['Nothing was ordered. Tell me what you’d like to eat.', 'Kuch order nahi hua. Aapko kya khana hai?', 'कुछ ऑर्डर नहीं हुआ। आप क्या खाना चाहेंगे?'],
   cancelledBill: ['I dropped the bill. Your cart is still here.', 'Bill hata diya. Aapka cart yahin hai.', 'बिल हटा दिया है। आपका कार्ट यहीं है।'],
   empty: ['Your cart is empty.', 'Aapka cart khaali hai.', 'आपका कार्ट खाली है।'],
   cart: ['Your cart has {items} for {total}.', 'Aapke cart mein {items} hain, total {total}.', 'आपके कार्ट में {items} हैं, कुल {total}।'],

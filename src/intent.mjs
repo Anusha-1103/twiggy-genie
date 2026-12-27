@@ -42,7 +42,9 @@ export function parseIntent(message, context) {
   if (/^(?:please )?(?:empty|clear) (?:my |the )?cart(?: please)?[.!]*$/.test(text)) return { action: 'empty_cart' }
 
   const unlabelled = unlabelledIngredient(text)
-  if (unlabelled) {
+  const offerUnverifiedOnion = /^onions?$/.test(unlabelled ?? '') && /\bwithout onions?(?: please)?[.!?]*$/.test(text) &&
+    !/\bno\s+(?:garlic|honey)\b/.test(text) && Boolean(dishesIn(text))
+  if (unlabelled && !offerUnverifiedOnion) {
     return { action: 'clarify', required: true, questionKind: 'cannotVerify', questionFacts: { ingredient: unlabelled } }
   }
   if (/\b(?:order|get me|add|give me|i want)\b/.test(text)) {
@@ -65,8 +67,8 @@ export function parseIntent(message, context) {
   if (exclusions.length) filters.allergens = exclusions
   const diet = stricterDiet(readDiet(message), vegan ? 'veg' : undefined)
   if (diet) filters.diet = diet
-  if (avoidsSpicyFood(text) || /\b(?:less spicy|mild|not (?:too )?spicy|non spicy)\b|\b(?:don['’]t|do not) want (?:[a-z]+ ){0,2}spicy\b/.test(text)) filters.max_spice = 2
-  else if (/\b(spicy|teekha|tikha)\b/.test(text)) filters.min_spice = 4
+  if (avoidsSpicyFood(text) || /\b(?:less spicy|mild|not (?:too )?spicy|non spicy)\b|\b(?:don['’]t|do not) want (?:[a-z]+ ){0,2}spicy\b|तीख[ाीे]\s+नहीं|कम\s+तीख[ाीे]/u.test(text)) filters.max_spice = 2
+  else if (/\b(spicy|teekha|tikha)\b|तीख[ाीे]/u.test(text)) filters.min_spice = 4
   if (/\blight\b/.test(text)) filters.light = true
   const cuisine = text.match(/\b(south indian|north indian|chinese|street food|desserts?|healthy|seafood)\b/)?.[0]
   if (cuisine) filters.cuisine = cuisine === 'dessert' ? 'desserts' : cuisine
@@ -104,6 +106,7 @@ export function parseIntent(message, context) {
   }
   const query = dishesIn(text)
   if (query) filters.query = query
+  if (offerUnverifiedOnion) return { action: 'browse', filters, quantity, vegan, uncheckedIngredient: unlabelled }
   const shortCuisine = filters.cuisine && text.startsWith(cuisine) && !query
   const newBudget = filters.max_total !== undefined && !query && !filters.cuisine && !filters.restaurant &&
     !/\b(order|get me|add|give me|something|lunch|dinner|breakfast|snack)\b/.test(text)
@@ -148,7 +151,7 @@ export function mergePlan(local, model, message) {
 export async function planIntent(message, context, config) {
   const local = parseIntent(message, context)
   const localUsage = { input: 0, output: 0, cost: 0, engine: 'local' }
-  if (!config?.key || local.required || localActions.has(local.action) || config.reserveCall?.() === false) {
+  if (!config?.key || local.required || local.uncheckedIngredient || localActions.has(local.action) || config.reserveCall?.() === false) {
     return { plan: local, usage: localUsage }
   }
   try {

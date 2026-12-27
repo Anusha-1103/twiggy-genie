@@ -17,6 +17,15 @@ for (const [reply, messages] of Object.entries(replyCases)) {
   })
 }
 
+test('Step E: everyday affirmatives only count when they fill the whole message', () => {
+  for (const message of ['yup', 'go ahead', 'yes do it', 'theek hai', 'haan kar do', 'yes!!!!!!!']) {
+    assert.equal(language.readReply(message), 'yes', message)
+  }
+  for (const message of ['yes but make it two', 'yup, swap it', 'go ahead and cancel', 'theek hai pizza dikhao']) {
+    assert.equal(language.readReply(message), 'other', message)
+  }
+})
+
 for (const [text, budget, minutes] of [
   ['under ₹300 in 30 minutes', 300, 30],
   ['less than 200 rupees', 200, undefined],

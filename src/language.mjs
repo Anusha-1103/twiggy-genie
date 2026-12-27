@@ -104,8 +104,8 @@ export function readMaxMinutes(text) {
 const affirmativeReplies = new Set([
   'yes', 'yes please', 'yes, please', 'yes go ahead', 'yes, go ahead',
   'yes place it', 'yes, place it', 'yes place the order', 'yes, place the order',
-  'yeah', 'yep', 'ok', 'okay', 'sure', 'confirm', 'confirm order', 'place it', 'place the order',
-  'haan', 'han', 'haan ji', 'ji haan', 'kar do', 'हाँ',
+  'yeah', 'yep', 'yup', 'ok', 'okay', 'sure', 'confirm', 'confirm order', 'place it', 'place the order', 'go ahead', 'yes do it',
+  'haan', 'han', 'haan ji', 'ji haan', 'kar do', 'haan kar do', 'theek hai', 'हाँ',
 ])
 const negativeReplies = new Set([
   'no', 'no thanks', 'no, thanks', 'nope', 'not now', "don't order", 'dont order',
@@ -114,7 +114,7 @@ const negativeReplies = new Set([
 
 export function readReply(text) {
   const reply = text.trim().toLowerCase().replace(/’/g, "'")
-    .replace(/\s+/g, ' ').replace(/[.!।]$/, '').trim()
+    .replace(/\s+/g, ' ').replace(/[.!।]+$/, '').trim()
   if (affirmativeReplies.has(reply)) return 'yes'
   if (negativeReplies.has(reply)) return 'no'
   return 'other'
